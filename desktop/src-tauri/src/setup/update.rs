@@ -24,6 +24,8 @@ pub struct Installation {
     version: String,
     protocol: Option<u32>,
     peer: Option<Peer>,
+    #[serde(default)]
+    desktop: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +41,12 @@ impl Installation {
     fn eligible(&self) -> Result<(), String> {
         if self.data != format!("{}/.local/share/owc", self.home) {
             return Err(MANUAL.into());
+        }
+        if self.desktop {
+            return Err(
+                "This owc belongs to the Open Web Corpus desktop app. Update the desktop app on that computer so both stay in sync."
+                    .into(),
+            );
         }
         let current = Version::parse(&self.version).map_err(|_| MANUAL)?;
         let proposed = Version::parse(VERSION).unwrap();
@@ -94,8 +102,15 @@ fn open(command: Command, action: &str, data: Option<&str>) -> Result<Remote, St
 async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, String> {
     let header = remote.line().await?;
     let fields: Vec<_> = header.split('\t').collect();
-    let [user, home, release, data, boot] = fields.as_slice() else {
-        return Err(MANUAL.into());
+    let (user, home, release, data, boot, desktop) = match fields.as_slice() {
+        [user, home, release, data, boot] => (*user, *home, *release, *data, *boot, false),
+        [user, home, release, data, boot, "headless"] => {
+            (*user, *home, *release, *data, *boot, false)
+        }
+        [user, home, release, data, boot, "desktop"] => {
+            (*user, *home, *release, *data, *boot, true)
+        }
+        _ => return Err(MANUAL.into()),
     };
     let version = release.strip_prefix("owc ").ok_or(MANUAL)?;
     let status = status(remote.line().await?.as_bytes()).map_err(|_| MANUAL)?;
@@ -123,6 +138,7 @@ async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, Strin
         version: version.into(),
         protocol: status.control_protocol,
         peer,
+        desktop,
     })
 }
 
@@ -155,7 +171,15 @@ async fn inspect_at(command: Command, ssh: &str, data: Option<&str>) -> Result<R
     Ok(installed.review())
 }
 
+#[cfg(test)]
 async fn apply(command: Command, confirmed: &Installation) -> Result<(), String> {
+    apply_with_notice(command, confirmed).await.map(|_| ())
+}
+
+async fn apply_with_notice(
+    command: Command,
+    confirmed: &Installation,
+) -> Result<Option<String>, String> {
     let mut remote = open(command, "apply", None)?;
     verify(&mut remote, confirmed).await?;
     confirmed.eligible()?;
@@ -213,16 +237,19 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
         }
     }
     send(&mut remote, "done").await?;
-    remote.finish().await
+    remote.finish().await?;
+    Ok(remote
+        .notice()
+        .map(|notice| format!("On {}: {notice}", confirmed.ssh)))
 }
 
-pub async fn bring_up_to_date(ssh: &str) -> Result<(), String> {
+pub async fn bring_up_to_date(ssh: &str) -> Result<Option<String>, String> {
     timeout(Duration::from_secs(300), async {
         let review = inspect(remote_command(ssh)?, ssh).await?;
         if let Some(blocked) = review.blocked {
             return Err(blocked);
         }
-        apply(remote_command(ssh)?, &review.installed).await
+        apply_with_notice(remote_command(ssh)?, &review.installed).await
     })
     .await
     .map_err(|_| LOST)?
@@ -262,7 +289,9 @@ async fn lifecycle(
     installation: &Installation,
     action: Action,
 ) -> Result<(), String> {
-    lifecycle_checked(command, installation, action, async { Ok(()) }).await
+    lifecycle_checked(command, installation, action, async { Ok(()) })
+        .await
+        .map(|_| ())
 }
 
 async fn lifecycle_checked(
@@ -270,7 +299,7 @@ async fn lifecycle_checked(
     installation: &Installation,
     action: Action,
     before_change: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut expected = installation.clone();
     let state = &expected.peer.as_ref().ok_or(CHANGED)?.state;
     let steps: &[&str] = match (action, state) {
@@ -296,7 +325,10 @@ async fn lifecycle_checked(
         verify(&mut remote, &expected).await?;
     }
     send(&mut remote, "done").await?;
-    remote.finish().await
+    remote.finish().await?;
+    Ok(remote
+        .notice()
+        .map(|notice| format!("On {}: {notice}", installation.ssh)))
 }
 
 #[tauri::command]
@@ -328,6 +360,7 @@ pub async fn check_member(
 
 #[tauri::command]
 pub async fn change_member(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::Connections>,
     generation: u64,
     member: Member,
@@ -337,7 +370,7 @@ pub async fn change_member(
 ) -> Result<(), String> {
     target(&installed, &member)?;
     let session = state.session(generation)?;
-    session
+    let notice = session
         .until_closed(
             async {
                 session.member(&member).await?;
@@ -349,7 +382,7 @@ pub async fn change_member(
                         }) {
                             return Err(MANUAL.into());
                         }
-                        apply(command, &installed).await
+                        apply_with_notice(command, &installed).await
                     } else {
                         lifecycle_checked(command, &installed, action, async {
                             if recovery {
@@ -366,7 +399,9 @@ pub async fn change_member(
             },
             INTERRUPTED,
         )
-        .await
+        .await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(())
 }
 
 #[cfg(test)]

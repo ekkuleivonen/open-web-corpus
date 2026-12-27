@@ -7,8 +7,6 @@ mod disk_level;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
-mod fleet_sync;
-pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
@@ -22,6 +20,7 @@ pub(crate) use sql::Running;
 mod status;
 mod transfer;
 pub(crate) mod uptime;
+pub(crate) mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -60,7 +59,7 @@ struct SealedChunk {
 
 pub(crate) struct RunningPeer {
     crawls: Arc<crawls::Crawls>,
-    fleet_views: Arc<fleet_views::FleetViews>,
+    views: Arc<views::Views>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
     dispatch: Arc<dispatch::Store>,
@@ -140,7 +139,24 @@ impl RunningPeer {
         self.browser.borrow().clone()
     }
 
+    pub(crate) fn peer_lock(&self) -> Option<owc_control::PeerLock> {
+        if self.fleets.removed(self.endpoint.id()) {
+            return Some(owc_control::PeerLock::removed_from_network());
+        }
+        self.browser_check().effective_lock()
+    }
+
+    pub(crate) fn lock_refusal(&self) -> String {
+        if let Some(lock) = self.peer_lock() {
+            return lock.refusal();
+        }
+        self.browser_check().refusal()
+    }
+
     pub(crate) async fn first_browser_check(&self) {
+        if self.fleets.removed(self.endpoint.id()) {
+            return;
+        }
         let _ = self
             .browser
             .subscribe()
@@ -154,14 +170,31 @@ impl RunningPeer {
         }
     }
 
-    pub(crate) fn renders_pages(&self) -> bool {
+    pub(crate) fn board_readiness(&self) -> (bool, Option<owc_control::LockReason>) {
+        if self.fleets.removed(self.endpoint.id()) {
+            return (false, Some(owc_control::LockReason::RemovedFromNetwork));
+        }
         drop(self.read_clock());
-        self.browser.borrow().complete()
+        let check = self.browser.borrow();
+        if check.complete() {
+            (true, None)
+        } else {
+            (false, check.effective_lock().map(|lock| lock.reason))
+        }
+    }
+
+    pub(crate) fn renders_pages(&self) -> bool {
+        self.board_readiness().0
     }
 
     #[cfg(test)]
     pub(crate) fn set_browser_check(&self, check: owc_control::BrowserCheck) {
-        let changed = self.renders_pages() != check.complete();
+        let next = if check.complete() {
+            (true, None)
+        } else {
+            (false, check.effective_lock().map(|lock| lock.reason))
+        };
+        let changed = self.board_readiness() != next;
         self.browser.send_replace(check);
         if changed {
             self.revise_report();
@@ -184,8 +217,7 @@ impl RunningPeer {
         let uptime = uptime::Uptime::open(dir, &clock, policy.uptime_days);
         let segments = segments::inventory(dir)?;
         let (crawls, size) = crawls::Crawls::open(dir)?;
-        let (fleet_views, views_size) =
-            fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
+        let (views, views_size) = views::Views::open(dir)?;
         let index_bytes = disk::index_bytes(dir)?;
         let dispatch = Arc::new(dispatch::Store::default());
         let used = index_bytes
@@ -206,7 +238,7 @@ impl RunningPeer {
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         let running_peer = Self {
             crawls,
-            fleet_views,
+            views,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
             compare_board_now: Notify::new(),
@@ -313,7 +345,6 @@ impl RunningPeer {
             self.keep.run(self),
             self.run_dispatch(),
             self.follow_crawls(),
-            self.share_views(),
             self.keep_measuring_index(),
             self.check_chunks(),
             self.mend_chunks()

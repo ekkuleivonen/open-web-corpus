@@ -581,8 +581,8 @@ impl RunningPeer {
                 self.reached_gate.notify_one();
             }
             if state.is_err() && self.keep.dispatchers(site).is_empty() {
-                if let Some(problem) = self.browser_check().clock_problem {
-                    anyhow::bail!("Crawl paused. {problem}");
+                if let Some(lock) = self.peer_lock() {
+                    anyhow::bail!("Crawl paused. {}", lock.refusal());
                 }
                 anyhow::bail!(
                     "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
@@ -1029,7 +1029,7 @@ impl RunningPeer {
             check = browser.wait_for(|check| !check.complete()) => anyhow::bail!(check?.refusal()),
             result = helper.borrow(&store, job, clock) => result?,
         };
-        ensure!(self.renders_pages(), self.browser_check().refusal());
+        ensure!(self.renders_pages(), self.lock_refusal());
         if keep {
             let (holder, copies) = self.deliver_capture(&signed).await?;
             page.capture.archive = Archive::Saved {

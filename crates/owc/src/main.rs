@@ -202,7 +202,7 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
-    #[command(about = "List, inspect, save or delete documented fleet views under views.*")]
+    #[command(about = "List, inspect, save or delete documented views under views.*")]
     View {
         #[command(subcommand)]
         command: ViewCommand,
@@ -228,12 +228,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ViewCommand {
-    #[command(about = "List saved fleet views under views.*")]
+    #[command(about = "List saved views under views.*")]
     List {
         #[arg(long, help = "Print JSON instead")]
         json: bool,
     },
-    #[command(about = "Show a saved fleet view’s SQL, description, columns and dependencies")]
+    #[command(about = "Show a saved view’s SQL, description, columns and dependencies")]
     Show {
         #[arg(help = "View name under views.*")]
         name: String,
@@ -241,7 +241,7 @@ enum ViewCommand {
         json: bool,
     },
     #[command(
-        about = "Save or validate a fleet view under views.*",
+        about = "Save or validate a view under views.*",
         group(
             ArgGroup::new("view_sql_input")
                 .required(true)
@@ -277,7 +277,7 @@ enum ViewCommand {
         #[arg(long, help = "Print JSON instead")]
         json: bool,
     },
-    #[command(about = "Delete a saved fleet view")]
+    #[command(about = "Delete a saved view")]
     Delete {
         #[arg(help = "View name under views.*")]
         name: String,
@@ -480,6 +480,56 @@ pub(crate) enum Peers {
     Unwatched,
 }
 
+async fn finish_peer_start(
+    peer_dir: &Path,
+    network: &str,
+    info: StatusInfo,
+    peers: Peers,
+) -> Result<Option<String>, String> {
+    let theme = Theme::for_stdout();
+    let started = if info.is_solo() {
+        format!(
+            "{} Solo peer started (peer {})",
+            theme.ok("✓"),
+            short_id(&info.peer_id)
+        )
+    } else {
+        format!(
+            "{} Peer started ({} · peer {})",
+            theme.ok("✓"),
+            reads::network_heading(info.name.as_deref(), network),
+            short_id(&info.peer_id)
+        )
+    };
+    let others = info.fleet_ids.keys().any(|id| *id != info.peer_id);
+    if peers == Peers::Unwatched || info.is_solo() {
+        return Ok(Some(started));
+    }
+    if !others && info.contacts.is_none() {
+        return Ok(Some(format!(
+            "{started}\nNo other peers yet. Invite someone with `owc network invite`."
+        )));
+    }
+    if info.neighbours.is_empty() {
+        write_stderr(&Theme::for_stderr().muted("Looking for other peers…"));
+    }
+    let neighbours = wait_for_neighbours(peer_dir, info.neighbours.len()).await;
+    Ok(Some(
+        if let Some(waiting) = info.waiting().filter(|_| neighbours == 0) {
+            format!("{started}\n{waiting} Paste it with `owc join`.")
+        } else if neighbours == 0 {
+            format!(
+                "{started}\nStill looking for other peers in the background. Check with `owc status`."
+            )
+        } else {
+            format!(
+                "{started}\nConnected to {neighbours} other {}.",
+                if neighbours == 1 { "peer" } else { "peers" }
+            )
+        },
+    ))
+}
+
 async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, String> {
     let peer_dir = peer_dir(data);
     let saved = {
@@ -514,6 +564,48 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         prepare_run_dir(&peer_dir).map_err(|error| format!("{}: {error}", peer_dir.display()))?;
     let log_path = run_dir.join("peer.log");
     let log_offset = fs::metadata(&log_path).map_or(0, |meta| meta.len());
+    let exe =
+        std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
+
+    match owc_control::service::start_if_default(data, &exe, &log_path)? {
+        owc_control::service::StartOutcome::Managed { notice } => {
+            if let Some(notice) = notice {
+                write_stderr(&notice);
+            }
+            let deadline = Instant::now() + START_TIMEOUT;
+            loop {
+                let now = Instant::now();
+                let failed = owc_control::service::is_failed(data);
+                if failed || now >= deadline {
+                    let detail = {
+                        let logged = recent_log(&log_path, log_offset);
+                        if logged.is_empty() {
+                            owc_control::service::failure_detail(data)
+                        } else {
+                            logged
+                        }
+                    };
+                    let _ = owc_control::service::disable_and_stop(data);
+                    if detail.is_empty() {
+                        return Err(format!("peer for {network} did not become ready in time"));
+                    }
+                    return Err(format!(
+                        "peer for {network} did not become ready in time: {detail}"
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                if let Ok(info) = probe_status(&peer_dir, remaining.min(PROBE_TIMEOUT)).await {
+                    return finish_peer_start(&peer_dir, &network, info, peers).await;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        }
+        owc_control::service::StartOutcome::Fallback { notice } => {
+            write_stderr(&notice);
+        }
+        owc_control::service::StartOutcome::NotDefaultDataDir => {}
+    }
+
     let log_stdout = OpenOptions::new()
         .create(true)
         .append(true)
@@ -523,8 +615,6 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
     let log_stderr = log_stdout
         .try_clone()
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let exe =
-        std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
     let mut command = ProcessCommand::new(exe);
     command.arg("--data").arg(data).args(["peer", "run"]);
     let mut child = command
@@ -564,48 +654,7 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         if let Ok(info) = probe_status(&peer_dir, remaining.min(PROBE_TIMEOUT)).await
             && info.pid == Some(child_pid)
         {
-            let theme = Theme::for_stdout();
-            let started = if info.is_solo() {
-                format!(
-                    "{} Solo peer started (peer {})",
-                    theme.ok("✓"),
-                    short_id(&info.peer_id)
-                )
-            } else {
-                format!(
-                    "{} Peer started ({} · peer {})",
-                    theme.ok("✓"),
-                    reads::network_heading(info.name.as_deref(), &network),
-                    short_id(&info.peer_id)
-                )
-            };
-            let others = info.fleet_ids.keys().any(|id| *id != info.peer_id);
-            if peers == Peers::Unwatched || info.is_solo() {
-                return Ok(Some(started));
-            }
-            if !others && info.contacts.is_none() {
-                return Ok(Some(format!(
-                    "{started}\nNo other peers yet. Invite someone with `owc network invite`."
-                )));
-            }
-            if info.neighbours.is_empty() {
-                write_stderr(&Theme::for_stderr().muted("Looking for other peers…"));
-            }
-            let neighbours = wait_for_neighbours(&peer_dir, info.neighbours.len()).await;
-            return Ok(Some(
-                if let Some(waiting) = info.waiting().filter(|_| neighbours == 0) {
-                    format!("{started}\n{waiting} Paste it with `owc join`.")
-                } else if neighbours == 0 {
-                    format!(
-                        "{started}\nStill looking for other peers in the background. Check with `owc status`."
-                    )
-                } else {
-                    format!(
-                        "{started}\nConnected to {neighbours} other {}.",
-                        if neighbours == 1 { "peer" } else { "peers" }
-                    )
-                },
-            ));
+            return finish_peer_start(&peer_dir, &network, info, peers).await;
         }
         sleep(Duration::from_millis(20)).await;
     }
@@ -916,11 +965,17 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     fleet_auto_update,
                     ..DaemonOptions::default()
                 };
+                let log_path = peer_dir.join(owc_control::RUN_DIR).join("peer.log");
                 match serve_with_update(peer_dir, Fetcher::new(), options, shutdown_signal())
                     .await?
                 {
                     ServeOutcome::Stopped => Ok(None),
                     ServeOutcome::RestartForUpdate { executable, .. } => {
+                        owc_control::service::refresh_executable_if_installed(
+                            &data,
+                            &executable,
+                            &log_path,
+                        );
                         let mut command = ProcessCommand::new(&executable);
                         if let Some(dir) = data_flag.as_deref() {
                             command.arg("--data").arg(dir);
@@ -930,7 +985,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     }
                 }
             }
-            PeerCommand::Stop => replace::stop(&peer_dir, data_flag.as_deref()).await,
+            PeerCommand::Stop => replace::stop(&data, data_flag.as_deref()).await,
             PeerCommand::Delete {
                 finish: Some(id),
                 discard,
@@ -1134,17 +1189,17 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .to_owned(),
         )),
         Command::Browser { command } => match command {
-            BrowserCommand::Install => owc_browser::Browsers::new(&data)
-                .install()
-                .await
-                .map(|folder| {
-                    Some(format!(
-                        "Browser {} is installed in {}",
-                        owc_browser::pin().version,
-                        folder.display()
-                    ))
-                })
-                .map_err(|error| format!("{error:#}")),
+            BrowserCommand::Install => {
+                let folder = owc_browser::Browsers::new(&data)
+                    .reinstall()
+                    .await
+                    .map_err(|error| format!("{error:#}"))?;
+                Ok(Some(format!(
+                    "Browser {} is installed in {}",
+                    owc_browser::pin().version,
+                    folder.display()
+                )))
+            }
             BrowserCommand::AllowWithoutSandbox | BrowserCommand::RequireSandbox => {
                 let allow = matches!(command, BrowserCommand::AllowWithoutSandbox);
                 match Client::connect(&peer_dir).await {
@@ -1312,6 +1367,14 @@ async fn run_update(
                     format_client_error(error, data_flag)
                 )
             })?;
+            replace::wait_stopped(peer_dir).await.map_err(|error| {
+                format!(
+                    "could not confirm the running peer stopped, so nothing was replaced: {error}"
+                )
+            })?;
+            owc_control::service::stop_for_update(data).map_err(|error| {
+                format!("could not stop the peer service, so nothing was replaced: {error}")
+            })?;
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}
@@ -1335,9 +1398,11 @@ async fn run_update(
         if let Some(dir) = data_flag {
             command.arg("--data").arg(dir);
         }
+        command.args(["peer", "start"]).stdin(Stdio::null());
+        if json {
+            command.stdout(Stdio::null());
+        }
         let status = command
-            .args(["peer", "start"])
-            .stdin(Stdio::null())
             .status()
             .map_err(|error| {
                 format!(

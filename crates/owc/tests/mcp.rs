@@ -583,6 +583,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             damaged_files: vec![],
                             connections: Default::default(),
                             uptime: None,
+                            lock: None,
                         }),
                     )
                     .await;
@@ -1258,7 +1259,7 @@ async fn mcp_visualize_rejects_specs_it_cannot_draw_and_caps_samples() {
 }
 
 #[tokio::test]
-async fn mcp_fleet_views_schema_and_save_delete_flow() {
+async fn mcp_views_schema_and_save_delete_flow() {
     let server = TestServer::start().await;
     let dir = temp_data_dir();
     let peer_path = peer_dir(dir.path());
@@ -1281,7 +1282,7 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
         .unwrap();
     let initial_text = serde_json::to_string(&initial_schema.contents).unwrap();
     assert!(
-        initial_text.contains("No fleet views are currently saved."),
+        initial_text.contains("No views are currently saved."),
         "{initial_text}"
     );
 
@@ -1435,11 +1436,224 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
         .unwrap();
     let final_text = serde_json::to_string(&final_schema.contents).unwrap();
     assert!(
-        final_text.contains("No fleet views are currently saved."),
+        final_text.contains("No views are currently saved."),
         "{final_text}"
     );
 
     let _ = client.cancel().await;
     let _ = shutdown_tx.send(());
     let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
+    use owc_control::{
+        BrowserCheck, COMMAND_CRAWL, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SQL, COMMAND_STATUS,
+        ControlListener, ErrorCode, PeerLock, RecentLogs, StatusInfo, peer_dir,
+        protocol::COMMAND_LIST_CRAWLS,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = peer_dir(root.path());
+    std::fs::create_dir(&data).unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
+    let listener = ControlListener::bind(&data).unwrap();
+
+    let cases = [
+        PeerLock::no_internet(),
+        PeerLock::sandbox_blocked(),
+        PeerLock::wrong_clock(Some("This computer's clock is 2 hours ahead.".into())),
+        PeerLock::removed_from_network(),
+        PeerLock::browser_broken(),
+    ];
+
+    let active_lock: Arc<Mutex<PeerLock>> = Arc::new(Mutex::new(cases[0].clone()));
+    let server_lock = Arc::clone(&active_lock);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok(mut stream) = listener.accept().await else {
+                break;
+            };
+            let lock = server_lock.lock().unwrap().clone();
+            tokio::spawn(async move {
+                let Ok(Some(req)) = read_frame::<_, Request>(&mut stream).await else {
+                    return;
+                };
+                match req.command {
+                    COMMAND_STATUS => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::status(StatusInfo {
+                                peer_id: "peer-1".into(),
+                                protocol_version: PROTOCOL_VERSION,
+                                active_crawls: 0,
+                                pid: None,
+                                network_id: "net-1".into(),
+                                name: Some("test-net".into()),
+                                contribution: Default::default(),
+                                neighbours: BTreeMap::new(),
+                                sql: None,
+                                fleet_id: "fleet-1".into(),
+                                fleet_ids: BTreeMap::new(),
+                                removed: Vec::new(),
+                                board_peers: 1,
+                                contacts: None,
+                                chunks: Default::default(),
+                                fetch_memory: None,
+                                browser: Some(BrowserCheck {
+                                    version: "145.0".into(),
+                                    page: None,
+                                    browser: None,
+                                    problem: None,
+                                    checked_at: Some(1_800_000_000),
+                                    sandbox_blocked: lock.reason
+                                        == owc_control::LockReason::SandboxBlocked,
+                                    allow_no_sandbox: false,
+                                    clock_problem: (lock.reason
+                                        == owc_control::LockReason::WrongClock)
+                                        .then(|| lock.refusal()),
+                                    clock_difference: None,
+                                    lock: Some(lock.clone()),
+                                }),
+                                software_version: Some(env!("CARGO_PKG_VERSION").into()),
+                                solo: Some(false),
+                                moving: None,
+                                damaged_files: vec![],
+                                connections: Default::default(),
+                                uptime: None,
+                                lock: Some(lock),
+                            }),
+                        )
+                        .await;
+                    }
+                    COMMAND_SQL | COMMAND_QUERY | COMMAND_CRAWL => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::error(ErrorCode::Incomplete, lock.refusal()),
+                        )
+                        .await;
+                    }
+                    COMMAND_LIST_CRAWLS => {
+                        let _ = write_frame(&mut stream, &Response::crawls(Vec::new())).await;
+                    }
+                    COMMAND_LOGS => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::logs(RecentLogs {
+                                peer_id: "peer-1".into(),
+                                entries: vec![
+                                    LogEntry {
+                                        id: "1".into(),
+                                        line: json!({
+                                            "timestamp": "2026-12-27T08:00:00Z",
+                                            "level": "WARN",
+                                            "message": "browser check failed",
+                                            "problem": lock.refusal(),
+                                            "detail": "no check page rendered: https://www.wikipedia.org/: net::ERR_TUNNEL_CONNECTION_FAILED; status 503; FATAL:zygote_host_impl_linux",
+                                            "reason": format!("{:?}", lock.reason),
+                                        })
+                                        .to_string(),
+                                    },
+                                    LogEntry {
+                                        id: "2".into(),
+                                        line: json!({
+                                            "timestamp": "2026-12-27T08:00:05Z",
+                                            "level": "WARN",
+                                            "message": "internet check failed",
+                                            "detail": "https://detectportal.firefox.com/success.txt: net::ERR_NAME_NOT_RESOLVED",
+                                        })
+                                        .to_string(),
+                                    },
+                                ],
+                            }),
+                        )
+                        .await;
+                    }
+                    _ => {}
+                }
+            });
+        }
+    });
+
+    let client = connect_mcp(root.path(), false).await;
+
+    for lock in &cases {
+        *active_lock.lock().unwrap() = lock.clone();
+        let expected = lock.refusal();
+
+        for cli_args in [
+            &["sql", "SELECT 1"][..],
+            &["query", "example.test"][..],
+            &["crawl", "example.test/*", "--limit", "1"][..],
+        ] {
+            let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+                .arg("--data")
+                .arg(root.path())
+                .args(cli_args)
+                .output()
+                .await
+                .unwrap();
+            assert!(!output.status.success(), "{lock:?} {cli_args:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(
+                stderr.trim(),
+                format!("owc: {expected}"),
+                "{lock:?} {cli_args:?}"
+            );
+            assert!(stderr.contains(&lock.title), "{stderr}");
+            assert!(stderr.contains(&lock.advice), "{stderr}");
+            assert!(!stderr.contains("ERR_"), "{stderr}");
+        }
+
+        let mcp_sql = client
+            .call_tool(
+                CallToolRequestParams::new("sql")
+                    .with_arguments(args_map(json!({ "query": "SELECT 1" }))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_sql.is_error, Some(true));
+        assert_eq!(result_text(&mcp_sql), expected);
+
+        let mcp_crawl = client
+            .call_tool(
+                CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
+                    "crawls": [{ "pattern": "example.test/*", "limit": 1 }]
+                }))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_crawl.is_error, Some(true));
+        let crawl_json: Value = serde_json::from_str(&result_text(&mcp_crawl)).unwrap();
+        assert_eq!(crawl_json["crawls"][0]["error"], expected);
+
+        let mcp_status = client
+            .call_tool(CallToolRequestParams::new("status").with_arguments(args_map(json!({}))))
+            .await
+            .unwrap();
+        assert_eq!(mcp_status.is_error, Some(false));
+        let status_text = result_text(&mcp_status);
+        let status_json: Value = serde_json::from_str(&status_text).unwrap();
+        assert_eq!(status_json["network"]["complete"], false);
+        assert_eq!(status_json["network"]["lock"]["title"], lock.title);
+        assert_eq!(status_json["network"]["lock"]["advice"], lock.advice);
+        assert_eq!(status_json["recent_problems"].as_array().unwrap().len(), 2);
+        assert_eq!(status_json["recent_problems"][0]["problem"], expected);
+        assert!(status_json["recent_problems"][1].get("problem").is_none());
+        assert!(!status_text.contains("ERR_"), "{status_text}");
+        assert!(!status_text.contains("503"), "{status_text}");
+        assert!(!status_text.contains("zygote"), "{status_text}");
+        assert!(
+            !status_text.contains("no check page rendered"),
+            "{status_text}"
+        );
+
+        if lock.reason == owc_control::LockReason::WrongClock {
+            assert!(expected.contains("time zone"), "{expected}");
+        }
+    }
+
+    let _ = client.cancel().await;
+    server.abort();
 }

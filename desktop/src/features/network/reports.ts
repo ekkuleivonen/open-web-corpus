@@ -14,6 +14,23 @@ export function placeName(place: string) {
   return !place ? "Whole network" : place.length === 2 ? regions.of(place) ?? place : place;
 }
 
+export function unavailableReason(report: Report): string | null {
+  if (report.renders_pages !== false) return null;
+  switch (report.lock_reason) {
+    case "wrongClock":
+      return "Wrong clock";
+    case "noInternet":
+      return "No internet";
+    case "removedFromNetwork":
+      return "Removed from the network";
+    case "sandboxBlocked":
+    case "browserBroken":
+      return "Cannot render pages";
+    default:
+      return "Reason unknown";
+  }
+}
+
 export function byPlace(reports: Report[], continents: boolean) {
   const result = new Map<string, Report[]>();
   for (const report of reports) {

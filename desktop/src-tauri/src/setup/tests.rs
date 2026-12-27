@@ -127,10 +127,85 @@ async fn a_changed_destination_cannot_install_and_installing_alone_never_creates
     linux.tool("ln", r#"shift; exec /bin/ln "$@""#);
     linux.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
     let mut cmd = linux.command();
-    cmd.env("RELEASE", crate::bundled_owc().unwrap()).env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
+    cmd.env("SHELL", "/bin/bash")
+        .env("RELEASE", crate::bundled_owc().unwrap())
+        .env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
     assert!(!prepare(cmd, &r).await.unwrap());
     assert!(linux.request().await.computer.installed);
     assert!(!linux.0.path().join(".local/share/owc/peer").exists());
+    let bashrc = fs::read_to_string(linux.0.path().join(".bashrc")).unwrap();
+    let expected_bin = linux.0.path().canonicalize().unwrap().join(".local/bin");
+    assert!(
+        bashrc.contains(&expected_bin.display().to_string()),
+        "{bashrc}"
+    );
+    assert!(!bashrc.contains(".install."), "{bashrc}");
+}
+
+#[tokio::test]
+async fn remote_install_updates_path_for_zsh_and_fish_and_accepts_desktop_owc_symlink() {
+    for (shell, rel) in [
+        ("/bin/zsh", ".zshrc"),
+        ("/usr/bin/fish", ".config/fish/conf.d/owc.fish"),
+    ] {
+        let linux = Linux::new();
+        let r = linux.request().await;
+        linux.tool("ln", r#"shift; exec /bin/ln "$@""#);
+        linux.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
+        let mut cmd = linux.command();
+        cmd.env_remove("ZDOTDIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("SHELL", shell)
+            .env("RELEASE", crate::bundled_owc().unwrap())
+            .env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
+        assert!(!prepare(cmd, &r).await.unwrap());
+        let startup = fs::read_to_string(linux.0.path().join(rel)).unwrap();
+        let expected_bin = linux.0.path().canonicalize().unwrap().join(".local/bin");
+        assert!(
+            startup.contains(&expected_bin.display().to_string()),
+            "{startup}"
+        );
+        assert!(!startup.contains(".install."), "{startup}");
+    }
+
+    let linux = Linux::new();
+    let root = linux.0.path();
+    let desktop_dir = root.join(".local/lib/open-web-corpus");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    fs::create_dir_all(root.join(".local/bin")).unwrap();
+    let bundled = desktop_dir.join("owc");
+    fs::copy(crate::bundled_owc().unwrap(), &bundled).unwrap();
+    fs::set_permissions(&bundled, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&bundled, root.join(".local/bin/owc")).unwrap();
+    assert!(linux.request().await.computer.installed);
+
+    let outside = tempfile::tempdir_in("/tmp").unwrap();
+    let external = outside.path().join("owc");
+    fs::copy(crate::bundled_owc().unwrap(), &external).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(root.join(".local/bin/owc")).unwrap();
+    symlink(&external, root.join(".local/bin/owc")).unwrap();
+    let mut remote = Remote::open(linux.command(), None).unwrap();
+    let err = remote.check("linux".into()).await.unwrap_err();
+    assert!(
+        err.contains("No existing installation was replaced"),
+        "{err}"
+    );
+
+    let unwritable = Linux::new();
+    let r = unwritable.request().await;
+    unwritable.tool("ln", r#"shift; exec /bin/ln "$@""#);
+    unwritable.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
+    let bashrc = unwritable.0.path().join(".bashrc");
+    fs::write(&bashrc, "").unwrap();
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut cmd = unwritable.command();
+    cmd.env("SHELL", "/bin/bash")
+        .env("RELEASE", crate::bundled_owc().unwrap())
+        .env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
+    let err = prepare(cmd, &r).await.unwrap_err();
+    assert!(err.contains("could not add it to PATH"), "{err}");
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[tokio::test]

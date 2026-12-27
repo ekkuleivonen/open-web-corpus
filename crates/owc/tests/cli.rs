@@ -2329,3 +2329,1129 @@ async fn cli_update_check_caches_for_status_reports_failures_and_guards_dev_buil
     let dev_err = String::from_utf8_lossy(&dev_guard.stderr);
     assert!(dev_err.contains("development build"), "{dev_err}");
 }
+
+#[tokio::test]
+async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_prompt() {
+    let host = Computer(short_dir());
+    let contact_a = Computer(short_dir());
+    let contact_b = Computer(short_dir());
+    let contact_c = Computer(short_dir());
+    let network_stdin = Computer(short_dir());
+    let fleet_stdin = Computer(short_dir());
+    let rejected = Computer(short_dir());
+    let files = short_dir();
+    let fleet_file = files.path().join("fleet.invitation");
+    let redirected_log = files.path().join("join.log");
+
+    host.run(&[
+        "network",
+        "create",
+        "--name",
+        "Nordic news archive for multi-line wrapped fleet invitations",
+        "--yes",
+    ])
+    .await;
+    let first = host.status().await;
+    let network_id = first["networkId"].as_str().unwrap();
+    let fleet_id = first["fleetId"].as_str().unwrap();
+
+    let initial_ticket = host.run(&["network", "invite"]).await;
+    for extra in [&contact_a, &contact_b, &contact_c] {
+        assert!(
+            extra
+                .join(initial_ticket.trim(), &["--yes"])
+                .await
+                .status
+                .success()
+        );
+    }
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("four peers on the board", || async {
+            let board: serde_json::Value =
+                serde_json::from_str(&host.run(&["board", "--json"]).await).unwrap();
+            (board["board"].as_array().unwrap().len() >= 4).then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+
+    let net_ticket = host.run(&["network", "invite"]).await;
+    let net_ticket = net_ticket.trim();
+    host.run(&["fleet", "invite", fleet_file.to_str().unwrap()])
+        .await;
+    let fleet_ticket = fs::read_to_string(&fleet_file).unwrap();
+    let fleet_ticket = fleet_ticket.trim();
+    assert!(
+        fleet_ticket.len() > 1024,
+        "expected fleet invitation > 1024 bytes, got {}",
+        fleet_ticket.len()
+    );
+
+    let wrap = |ticket: &str| {
+        let mut out = String::from("  \r\n");
+        for (i, chunk) in ticket.as_bytes().chunks(41).enumerate() {
+            let part = std::str::from_utf8(chunk).unwrap();
+            match i % 3 {
+                0 => out.push_str(&format!("{part}\n")),
+                1 => out.push_str(&format!("  {part}\r\n")),
+                _ => out.push_str(&format!("\t{part} \n")),
+            }
+        }
+        out
+    };
+    let wrap_62_crlf = |ticket: &str| {
+        ticket
+            .as_bytes()
+            .chunks(62)
+            .map(|chunk| format!("{}\r\n", std::str::from_utf8(chunk).unwrap()))
+            .collect::<String>()
+    };
+
+    let wrapped_net = wrap(net_ticket);
+    let wrapped_fleet = wrap_62_crlf(fleet_ticket);
+    assert_eq!(&wrapped_fleet.as_bytes()[1022..1024], b"\r\n");
+
+    assert!(
+        network_stdin
+            .join(&wrapped_net, &["--yes", "--no-start"])
+            .await
+            .status
+            .success()
+    );
+    let joined_net = network_stdin.status().await;
+    assert_eq!(joined_net["networkId"], network_id);
+    assert_ne!(joined_net["fleetId"], fleet_id);
+
+    assert!(
+        fleet_stdin
+            .join(&wrapped_fleet, &["--yes", "--no-start"])
+            .await
+            .status
+            .success()
+    );
+    let joined_fleet = fleet_stdin.status().await;
+    assert_eq!(joined_fleet["networkId"], network_id);
+    assert_eq!(joined_fleet["fleetId"], fleet_id);
+
+    let mut tampered = net_ticket.as_bytes().to_owned();
+    let mid = tampered.len() / 2;
+    tampered[mid] = if tampered[mid] == b'a' { b'b' } else { b'a' };
+    let tampered_wrapped = wrap(std::str::from_utf8(&tampered).unwrap());
+    let truncated_wrapped = wrap(&net_ticket[..net_ticket.len() - 6]);
+    for invalid in [&tampered_wrapped, &truncated_wrapped] {
+        let output = rejected.join(invalid, &["--yes", "--no-start"]).await;
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(invalid.trim()));
+        assert!(rejected.status().await.is_null());
+    }
+
+    let pty_bracketed = short_dir();
+    let pty_plain = short_dir();
+    let pty_split = short_dir();
+    let pty_redirected = short_dir();
+    let pty_cancel = short_dir();
+    let pty_bad = short_dir();
+    let script = r#"
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+
+(
+    owc,
+    check_page,
+    dir_bracketed,
+    dir_plain,
+    dir_split,
+    dir_redirected,
+    dir_cancel,
+    dir_bad,
+    redirected_log,
+    wrapped_fleet,
+    wrapped_net,
+    tampered_wrapped,
+) = sys.argv[1:]
+ansi_re = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+def run_pty(args, steps, redirect_path=None):
+    master, slave = pty.openpty()
+    slave_check = os.dup(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
+    env = os.environ.copy()
+    env["OWC_TEST_CHECK_PAGES"] = check_page
+    env["OWC_DIRECT_ONLY"] = "1"
+    env["NO_COLOR"] = "1"
+    def preexec():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    log_file = open(redirect_path, "wb") if redirect_path else None
+    try:
+        proc = subprocess.Popen(
+            [owc] + args,
+            stdin=slave,
+            stdout=log_file if log_file else slave,
+            stderr=log_file if log_file else slave,
+            env=env,
+            preexec_fn=preexec,
+            close_fds=True,
+        )
+    finally:
+        os.close(slave)
+        if log_file:
+            log_file.close()
+    buf = b""
+    step_idx = 0
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf += chunk
+            except OSError:
+                break
+        if step_idx < len(steps):
+            marker, chunks = steps[step_idx]
+            if marker in ansi_re.sub(b"", buf):
+                time.sleep(0.05)
+                for delay, payload in chunks:
+                    if delay:
+                        time.sleep(delay)
+                    os.write(master, payload)
+                step_idx += 1
+        if proc.poll() is not None:
+            break
+    rc = proc.wait(timeout=5)
+    queued = struct.unpack("I", fcntl.ioctl(slave_check, termios.FIONREAD, b"\x00\x00\x00\x00"))[0]
+    while True:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if not r:
+            break
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf += chunk
+        except OSError:
+            break
+    os.close(slave_check)
+    os.close(master)
+    return rc, ansi_re.sub(b"", buf).decode("utf-8", "replace"), queued
+
+bracketed_payload = b"\x1b[200~" + wrapped_fleet.encode() + b"\x1b[201~\r"
+rc, clean, queued = run_pty(
+    ["--data", dir_bracketed, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, bracketed_payload)])],
+)
+assert rc == 0, f"bracketed paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+plain_payload = wrapped_fleet.encode()
+rc, clean, queued = run_pty(
+    ["--data", dir_plain, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, plain_payload)])],
+)
+assert rc == 0, f"plain >1024-byte paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+rc, clean, queued = run_pty(
+    ["--data", dir_split, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, plain_payload[:1024]), (0.02, plain_payload[1024:])])],
+)
+assert rc == 0, f"split-at-1024 paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+rc, clean, queued = run_pty(
+    ["--data", dir_redirected, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, wrapped_net.encode())])],
+    redirect_path=redirected_log,
+)
+with open(redirected_log, "r", encoding="utf-8", errors="replace") as f:
+    logged = f.read()
+assert rc == 0, f"redirected join rc={rc}\ntty={clean}\nlog={logged}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Paste invitation" in clean, f"prompt missing from tty: {clean!r}"
+assert "Paste invitation" not in logged, f"prompt leaked into log: {logged!r}"
+assert "owc3" not in clean and "owc3" not in logged
+
+rc, clean, queued = run_pty(
+    ["--data", dir_cancel, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, b"\x1b[200~owc3partial\x03")])],
+)
+assert rc != 0, f"expected ctrl-c cancellation:\n{clean}"
+assert "setup cancelled" in clean, clean
+assert "owc3" not in clean, clean
+
+bad_payload = b"\x1b[200~" + tampered_wrapped.encode() + b"\x1b[201~\r"
+rc, clean, queued = run_pty(
+    ["--data", dir_bad, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, bad_payload)])],
+)
+assert rc != 0, f"expected tampered paste failure:\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Invitation read" not in clean, clean
+assert "owc3" not in clean, clean
+"#;
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            script,
+            owc_bin(),
+            check_page::check_page(),
+            pty_bracketed.path().to_str().unwrap(),
+            pty_plain.path().to_str().unwrap(),
+            pty_split.path().to_str().unwrap(),
+            pty_redirected.path().to_str().unwrap(),
+            pty_cancel.path().to_str().unwrap(),
+            pty_bad.path().to_str().unwrap(),
+            redirected_log.to_str().unwrap(),
+            &wrapped_fleet,
+            &wrapped_net,
+            &tampered_wrapped,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bracketed_peer = Computer(pty_bracketed);
+    assert_eq!(bracketed_peer.status().await["fleetId"], fleet_id);
+    let plain_peer = Computer(pty_plain);
+    assert_eq!(plain_peer.status().await["fleetId"], fleet_id);
+    let split_peer = Computer(pty_split);
+    assert_eq!(split_peer.status().await["fleetId"], fleet_id);
+    let redirected_peer = Computer(pty_redirected);
+    assert_eq!(redirected_peer.status().await["networkId"], network_id);
+    let cancel_peer = Computer(pty_cancel);
+    assert!(cancel_peer.status().await.is_null());
+    let bad_peer = Computer(pty_bad);
+    assert!(bad_peer.status().await.is_null());
+}
+
+fn write_test_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn make_fake_systemctl(bin_dir: &Path, unit_dir: &Path, state_dir: &Path) -> std::path::PathBuf {
+    let log = state_dir.join("systemctl.log");
+    let pid_file = state_dir.join("service.pid");
+    let enabled_file = state_dir.join("service.enabled");
+    let failed_file = state_dir.join("service.failed");
+    let script = format!(
+        r#"echo "systemctl $*" >> "{log}"
+[ "$1" = "--user" ] && shift
+case "$1" in
+  show-environment)
+    exit 0
+    ;;
+  daemon-reload)
+    exit 0
+    ;;
+  reset-failed)
+    rm -f "{failed}"
+    exit 0
+    ;;
+  enable)
+    touch "{enabled}"
+    exit 0
+    ;;
+  is-enabled)
+    if [ -f "{enabled}" ]; then
+      echo enabled
+      exit 0
+    fi
+    echo disabled
+    exit 1
+    ;;
+  is-failed)
+    if [ -f "{failed}" ]; then
+      echo failed
+      exit 0
+    fi
+    echo inactive
+    exit 1
+    ;;
+  disable)
+    rm -f "{enabled}"
+    if [ "$2" = "--now" ] && [ -f "{pid}" ]; then
+      kill -TERM "$(cat "{pid}")" 2>/dev/null || true
+      rm -f "{pid}"
+    fi
+    exit 0
+    ;;
+  is-active)
+    if [ -f "{pid}" ] && kill -0 "$(cat "{pid}")" 2>/dev/null; then
+      echo active
+      exit 0
+    fi
+    echo inactive
+    exit 3
+    ;;
+  stop)
+    if [ -f "{pid}" ]; then
+      kill -TERM "$(cat "{pid}")" 2>/dev/null || true
+      rm -f "{pid}"
+    fi
+    exit 0
+    ;;
+  start|restart)
+    rm -f "{failed}"
+    if [ -f "{pid}" ]; then
+      kill -TERM "$(cat "{pid}")" 2>/dev/null || true
+      rm -f "{pid}"
+    fi
+    unit="{unit}"
+    [ -f "$unit" ] || exit 1
+    python3 - "$unit" "{pid}" "{failed}" <<'PY'
+import os, re, shlex, subprocess, sys
+
+unit_path, pid_path, failed_path = sys.argv[1:4]
+text = open(unit_path, encoding="utf-8").read()
+env = {{"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin")}}
+log_path = None
+exec_args = None
+for line in text.splitlines():
+    if line.startswith("Environment="):
+        raw = line[len("Environment="):]
+        item = shlex.split(raw)[0].replace("%%", "%")
+        key, val = item.split("=", 1)
+        env[key] = val
+    elif line.startswith("StandardError=append:"):
+        log_path = line[len("StandardError=append:"):].replace("%%", "%")
+    elif line.startswith("ExecStart="):
+        parts = shlex.split(line[len("ExecStart="):])
+        exec_args = [p.replace("%%", "%").replace("$$", "$") for p in parts]
+
+if not exec_args:
+    sys.exit(1)
+
+if log_path:
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    out = open(log_path, "ab")
+else:
+    out = subprocess.DEVNULL
+
+runner = subprocess.Popen(
+    [
+        sys.executable,
+        "-c",
+        (
+            "import os, subprocess, sys\n"
+            "pid_path, failed_path = sys.argv[1], sys.argv[2]\n"
+            "args = sys.argv[3:]\n"
+            "p = subprocess.Popen(args, stdin=subprocess.DEVNULL)\n"
+            "with open(pid_path, 'w') as f:\n"
+            "    f.write(str(p.pid))\n"
+            "rc = p.wait()\n"
+            "if rc != 0:\n"
+            "    open(failed_path, 'w').close()\n"
+        ),
+        pid_path,
+        failed_path,
+        *exec_args,
+    ],
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=out,
+    stderr=out,
+    start_new_session=True,
+)
+for _ in range(100):
+    if os.path.exists(pid_path):
+        break
+    import time
+    time.sleep(0.01)
+PY
+    exit 0
+    ;;
+esac
+exit 0"#,
+        log = log.display(),
+        enabled = enabled_file.display(),
+        failed = failed_file.display(),
+        pid = pid_file.display(),
+        unit = unit_dir.join("owc.service").display(),
+    );
+    write_test_script(bin_dir, "systemctl", &script);
+    log
+}
+
+fn make_fake_launchctl(bin_dir: &Path, state_dir: &Path) -> std::path::PathBuf {
+    let log = state_dir.join("launchctl.log");
+    let pid_file = state_dir.join("launchd.pid");
+    let enabled_file = state_dir.join("launchd.enabled");
+    let script = format!(
+        r#"echo "launchctl $*" >> "{log}"
+case "$1" in
+  print)
+    case "$2" in
+      */*/*)
+        if [ -f "{pid}" ] && kill -0 "$(cat "{pid}")" 2>/dev/null; then
+          exit 0
+        fi
+        exit 113
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
+    ;;
+  enable)
+    touch "{enabled}"
+    exit 0
+    ;;
+  disable)
+    rm -f "{enabled}"
+    exit 0
+    ;;
+  bootout)
+    if [ -f "{pid}" ]; then
+      kill -TERM "$(cat "{pid}")" 2>/dev/null || true
+      rm -f "{pid}"
+    fi
+    exit 0
+    ;;
+  bootstrap)
+    plist="$3"
+    [ -f "$plist" ] || exit 1
+    python3 - "$plist" "{pid}" <<'PY'
+import os, plistlib, subprocess, sys
+
+plist_path, pid_path = sys.argv[1:3]
+with open(plist_path, "rb") as f:
+    data = plistlib.load(f)
+env = {{"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin")}}
+env.update(data.get("EnvironmentVariables", {{}}))
+log_path = data.get("StandardErrorPath")
+if log_path:
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    out = open(log_path, "ab")
+else:
+    out = subprocess.DEVNULL
+proc = subprocess.Popen(
+    data["ProgramArguments"],
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=out,
+    stderr=out,
+    start_new_session=True,
+)
+with open(pid_path, "w") as f:
+    f.write(str(proc.pid))
+PY
+    exit 0
+    ;;
+esac
+exit 0"#,
+        log = log.display(),
+        enabled = enabled_file.display(),
+        pid = pid_file.display(),
+    );
+    write_test_script(bin_dir, "launchctl", &script);
+    log
+}
+
+#[tokio::test]
+async fn boot_service_linux_lifecycle_linger_fallback_and_custom_data_isolation() {
+    let root = short_dir();
+    let home = root.path().join("h");
+    let unit_dir = root.path().join("u");
+    let bin_dir = root.path().join("b");
+    let state_dir = root.path().join("s");
+    let custom_data = short_dir();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&unit_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let log = make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+    let loginctl_log = state_dir.join("loginctl.log");
+    write_test_script(
+        &bin_dir,
+        "loginctl",
+        &format!(
+            "echo \"loginctl $*\" >> \"{}\"\nif [ \"$3\" = show-user ]; then echo no; exit 0; fi\nexit 1",
+            loginctl_log.display()
+        ),
+    );
+
+    let run_with_service = |args: &[&str]| {
+        let mut cmd = Command::new(owc_bin());
+        cmd.env("HOME", &home)
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", "linux")
+            .env("OWC_TEST_SERVICE_USER", "alice")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+
+    let created = run_with_service(&["network", "create", "--yes"]).await;
+    assert!(
+        created.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&created.stdout),
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let create_stderr = String::from_utf8_lossy(&created.stderr);
+    assert!(
+        create_stderr.contains("sudo loginctl enable-linger alice"),
+        "{create_stderr}"
+    );
+    let unit_file = unit_dir.join("owc.service");
+    assert!(unit_file.is_file());
+    let unit_text = fs::read_to_string(&unit_file).unwrap();
+    assert!(unit_text.contains("Restart=on-failure"), "{unit_text}");
+    assert!(unit_text.contains("StartLimitBurst=5"), "{unit_text}");
+    assert!(state_dir.join("service.enabled").is_file());
+
+    let status = run_with_service(&["status"]).await;
+    assert!(status.status.success(), "{status:?}");
+
+    let stopped = run_with_service(&["peer", "stop"]).await;
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(!state_dir.join("service.enabled").exists());
+    assert!(unit_file.is_file());
+    let after_stop = run_with_service(&["status"]).await;
+    assert!(!after_stop.status.success());
+
+    let restarted = run_with_service(&["peer", "start"]).await;
+    assert!(restarted.status.success(), "{restarted:?}");
+    assert!(state_dir.join("service.enabled").is_file());
+    assert!(run_with_service(&["status"]).await.status.success());
+
+    let calls_before_custom = fs::read_to_string(&log).unwrap();
+    let custom_arg = custom_data.path().to_str().unwrap();
+    let custom_create =
+        run_with_service(&["--data", custom_arg, "network", "create", "--yes"]).await;
+    assert!(custom_create.status.success(), "{custom_create:?}");
+    let custom_stop = run_with_service(&["--data", custom_arg, "peer", "stop"]).await;
+    assert!(custom_stop.status.success(), "{custom_stop:?}");
+    let custom_delete =
+        run_with_service(&["--data", custom_arg, "peer", "delete", "--yes", "--discard"]).await;
+    assert!(custom_delete.status.success(), "{custom_delete:?}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), calls_before_custom);
+
+    let deleted = run_with_service(&["peer", "delete", "--yes", "--discard"]).await;
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert!(!unit_file.exists());
+    assert!(!state_dir.join("service.enabled").exists());
+    let all_calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        all_calls.contains("systemctl --user disable --now owc.service"),
+        "{all_calls}"
+    );
+    assert!(
+        all_calls.contains("systemctl --user daemon-reload"),
+        "{all_calls}"
+    );
+
+    let no_systemd_bin = root.path().join("no-systemd");
+    fs::create_dir_all(&no_systemd_bin).unwrap();
+    write_test_script(&no_systemd_bin, "systemctl", "exit 1");
+    let fallback_create = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &no_systemd_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["network", "create", "--yes"])
+        .output()
+        .await
+        .unwrap();
+    assert!(fallback_create.status.success(), "{fallback_create:?}");
+    let fallback_stderr = String::from_utf8_lossy(&fallback_create.stderr);
+    assert!(
+        fallback_stderr.contains("will not start by itself after a reboot"),
+        "{fallback_stderr}"
+    );
+    assert!(!unit_file.exists());
+    let fallback_status = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .args(["status"])
+        .output()
+        .await
+        .unwrap();
+    assert!(fallback_status.status.success(), "{fallback_status:?}");
+    let fallback_stop = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &no_systemd_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["peer", "stop"])
+        .output()
+        .await
+        .unwrap();
+    assert!(fallback_stop.status.success(), "{fallback_stop:?}");
+}
+
+#[tokio::test]
+async fn boot_service_macos_launchagent_lifecycle() {
+    let root = short_dir();
+    let home = root.path().join("h");
+    let unit_dir = root.path().join("u");
+    let bin_dir = root.path().join("b");
+    let state_dir = root.path().join("s");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&unit_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let log = make_fake_launchctl(&bin_dir, &state_dir);
+
+    let run_macos = |args: &[&str]| {
+        let mut cmd = Command::new(owc_bin());
+        cmd.env("HOME", &home)
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", "macos")
+            .env("OWC_TEST_SERVICE_UID", "501")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+
+    let created = run_macos(&["network", "create", "--yes"]).await;
+    assert!(created.status.success(), "{created:?}");
+    let plist = unit_dir.join("org.openwebcorpus.owc.plist");
+    assert!(plist.is_file());
+    let plist_text = fs::read_to_string(&plist).unwrap();
+    assert!(
+        plist_text.contains("<key>SuccessfulExit</key>\n    <false/>"),
+        "{plist_text}"
+    );
+    assert!(state_dir.join("launchd.enabled").is_file());
+    assert!(run_macos(&["status"]).await.status.success());
+
+    let stopped = run_macos(&["peer", "stop"]).await;
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(!state_dir.join("launchd.enabled").exists());
+    assert!(!run_macos(&["status"]).await.status.success());
+
+    let started = run_macos(&["peer", "start"]).await;
+    assert!(started.status.success(), "{started:?}");
+    assert!(state_dir.join("launchd.enabled").is_file());
+    assert!(run_macos(&["status"]).await.status.success());
+
+    let deleted = run_macos(&["peer", "delete", "--yes", "--discard"]).await;
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert!(!plist.exists());
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("launchctl enable gui/501/org.openwebcorpus.owc"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("launchctl disable gui/501/org.openwebcorpus.owc"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("launchctl bootout gui/501/org.openwebcorpus.owc"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn owc_update_restarts_through_service_with_single_peer_on_new_version() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let root = short_dir();
+    let home = root.path().join("h");
+    let install_dir = root.path().join("i");
+    let unit_dir = root.path().join("u");
+    let bin_dir = root.path().join("b");
+    let state_dir = root.path().join("s");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
+    fs::create_dir_all(&unit_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let installed_owc = install_dir.join("owc");
+    fs::copy(owc_bin(), &installed_owc).unwrap();
+    fs::set_permissions(&installed_owc, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let log = make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+    write_test_script(&bin_dir, "loginctl", "echo yes\nexit 0");
+
+    let run_installed = |args: &[&str], releases_url: Option<&str>| {
+        let mut cmd = Command::new(&installed_owc);
+        cmd.env("HOME", &home)
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", "linux")
+            .env("OWC_TEST_SERVICE_USER", "alice")
+            .env("OWC_NO_BROWSER", "1")
+            .args(args);
+        if let Some(url) = releases_url {
+            cmd.env("OWC_RELEASES_URL", url);
+        }
+        async move { cmd.output().await.unwrap() }
+    };
+
+    let created = run_installed(&["network", "create", "--yes"], None).await;
+    assert!(created.status.success(), "{created:?}");
+    let before_pid: u32 = fs::read_to_string(state_dir.join("service.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let marker = state_dir.join("new-version-started");
+    let new_script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "owc 9.9.9"
+  exit 0
+fi
+if [ "$1" = "peer" ] && [ "$2" = "start" ]; then
+  echo "9.9.9" > "{marker}"
+fi
+exec "{real_owc}" "$@"
+"#,
+        marker = marker.display(),
+        real_owc = owc_bin(),
+    );
+    let target = owc_update::current_target().unwrap();
+    let archive_name = owc_update::cli_archive_name(target);
+    let archive_path = root.path().join(&archive_name);
+    let sums_path = root.path().join("SHA256SUMS.txt");
+    let build_archive = Command::new("python3")
+        .args([
+            "-c",
+            r#"import hashlib, io, sys, tarfile
+archive_path, sums_path, archive_name, body = sys.argv[1:5]
+data = body.encode("utf-8")
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    info = tarfile.TarInfo("owc")
+    info.size = len(data)
+    info.mode = 0o755
+    tar.addfile(info, io.BytesIO(data))
+raw = buf.getvalue()
+with open(archive_path, "wb") as f:
+    f.write(raw)
+digest = hashlib.sha256(raw).hexdigest()
+with open(sums_path, "w", encoding="utf-8") as f:
+    f.write(f"{digest}  {archive_name}\n")
+"#,
+            archive_path.to_str().unwrap(),
+            sums_path.to_str().unwrap(),
+            &archive_name,
+            &new_script,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(build_archive.status.success(), "{build_archive:?}");
+    let archive_bytes = fs::read(&archive_path).unwrap();
+    let sums_bytes = fs::read(&sums_path).unwrap();
+    let download_route = format!("/releases/download/v9.9.9/{archive_name}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let archive_bytes = archive_bytes.clone();
+            let sums_bytes = sums_bytes.clone();
+            let download_route = download_route.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if path == "/releases/latest" {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                } else if path == "/releases/download/v9.9.9/SHA256SUMS.txt" {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        sums_bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&sums_bytes).await;
+                } else if path == download_route {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        archive_bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&archive_bytes).await;
+                } else {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                }
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let releases_url = format!("http://{addr}/releases");
+
+    let updated = run_installed(&["update"], Some(&releases_url)).await;
+    server.abort();
+    assert!(
+        updated.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&updated.stdout),
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "9.9.9");
+    let version = Command::new(&installed_owc)
+        .arg("--version")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "owc 9.9.9");
+
+    let after_pid: u32 = fs::read_to_string(state_dir.join("service.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_ne!(before_pid, after_pid);
+    let old_alive = Command::new("kill")
+        .args(["-0", &before_pid.to_string()])
+        .status()
+        .await
+        .unwrap();
+    assert!(!old_alive.success());
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("systemctl --user stop owc.service"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("systemctl --user restart owc.service"),
+        "{calls}"
+    );
+    assert!(run_installed(&["status"], None).await.status.success());
+
+    let cleanup = run_installed(&["peer", "delete", "--yes", "--discard"], None).await;
+    assert!(cleanup.status.success(), "{cleanup:?}");
+    assert!(!unit_dir.join("owc.service").exists());
+}
+
+#[tokio::test]
+async fn boot_service_preserves_env_vars_with_clean_env_and_reports_startup_failure() {
+    for (os, pid_name) in [("linux", "service.pid"), ("macos", "launchd.pid")] {
+        let root = short_dir();
+        let home = root.path().join("h");
+        let unit_dir = root.path().join("u");
+        let bin_dir = root.path().join("b");
+        let state_dir = root.path().join("s");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&unit_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        if os == "linux" {
+            make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+            write_test_script(&bin_dir, "loginctl", "echo yes\nexit 0");
+        } else {
+            make_fake_launchctl(&bin_dir, &state_dir);
+        }
+
+        let created = Command::new(owc_bin())
+            .env("HOME", &home)
+            .env("OWC_DIRECT_ONLY", "1")
+            .env("OWC_NO_UPDATE_CHECK", "1")
+            .env("RUST_LOG", "info,owc=debug")
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", os)
+            .env("OWC_TEST_SERVICE_USER", "alice")
+            .env("OWC_TEST_SERVICE_UID", "501")
+            .args(["network", "create", "--yes"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "os={os}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&created.stdout),
+            String::from_utf8_lossy(&created.stderr)
+        );
+
+        let pid: u32 = fs::read_to_string(state_dir.join(pid_name))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if cfg!(target_os = "linux") {
+            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+            let vars: Vec<String> = environ
+                .split(|b| *b == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect();
+            assert!(
+                vars.iter().any(|v| v == "OWC_DIRECT_ONLY=1"),
+                "os={os}: {vars:?}"
+            );
+            assert!(
+                vars.iter().any(|v| v == "OWC_NO_UPDATE_CHECK=1"),
+                "os={os}: {vars:?}"
+            );
+            assert!(
+                vars.iter().any(|v| v == "RUST_LOG=info,owc=debug"),
+                "os={os}: {vars:?}"
+            );
+        }
+
+        let stopped = Command::new(owc_bin())
+            .env("HOME", &home)
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", os)
+            .env("OWC_TEST_SERVICE_UID", "501")
+            .args(["peer", "stop"])
+            .output()
+            .await
+            .unwrap();
+        assert!(stopped.status.success(), "{stopped:?}");
+
+        if os == "linux" {
+            let contrib = home.join(".local/share/owc/peer/contribution.json");
+            fs::write(&contrib, "{not valid json").unwrap();
+            let failed_start = Command::new(owc_bin())
+                .env("HOME", &home)
+                .env("OWC_DIRECT_ONLY", "1")
+                .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+                .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+                .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+                .env("OWC_TEST_SERVICE_OS", "linux")
+                .env("OWC_TEST_SERVICE_USER", "alice")
+                .args(["peer", "start"])
+                .output()
+                .await
+                .unwrap();
+            assert!(!failed_start.status.success());
+            let err = String::from_utf8_lossy(&failed_start.stderr);
+            assert!(err.contains("contribution.json"), "{err}");
+            assert!(!state_dir.join("service.enabled").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn setup_no_start_propagates_failed_disable_and_stop() {
+    let root = short_dir();
+    let home = root.path().join("h");
+    let unit_dir = root.path().join("u");
+    let bin_dir = root.path().join("b");
+    let state_dir = root.path().join("s");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&unit_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+    write_test_script(&bin_dir, "loginctl", "echo yes\nexit 0");
+
+    let created = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["network", "create", "--solo", "--yes"])
+        .output()
+        .await
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    assert!(unit_dir.join("owc.service").is_file());
+
+    let fail_disable_bin = root.path().join("fail-disable");
+    fs::create_dir_all(&fail_disable_bin).unwrap();
+    write_test_script(
+        &fail_disable_bin,
+        "systemctl",
+        r#"[ "$1" = "--user" ] && shift
+case "$1" in
+  show-environment|stop|reset-failed) exit 0 ;;
+  is-active) echo inactive; exit 3 ;;
+  disable) echo "Permission denied disabling owc.service" >&2; exit 1 ;;
+esac
+exit 0"#,
+    );
+
+    let promoted = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &fail_disable_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["network", "create", "--name=Team", "--yes", "--no-start"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!promoted.status.success(), "{promoted:?}");
+    let promote_err = String::from_utf8_lossy(&promoted.stderr);
+    assert!(
+        promote_err.contains("could not disable automatic startup")
+            && promote_err.contains("Permission denied disabling owc.service"),
+        "{promote_err}"
+    );
+
+    let replaced = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &fail_disable_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args([
+            "network",
+            "create",
+            "--yes",
+            "--replace",
+            "--discard",
+            "--no-start",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!replaced.status.success(), "{replaced:?}");
+    let replace_err = String::from_utf8_lossy(&replaced.stderr);
+    assert!(
+        replace_err.contains("could not disable automatic startup")
+            && replace_err.contains("Permission denied disabling owc.service"),
+        "{replace_err}"
+    );
+}

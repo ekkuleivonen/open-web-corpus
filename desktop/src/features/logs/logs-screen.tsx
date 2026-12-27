@@ -40,7 +40,8 @@ const columns: Column<LogEntry>[] = [
     header: "Details",
     fill: true,
     className: "font-mono text-muted-foreground",
-    cell: ({ fields }) => String(fields.error ?? fields.problem ?? fields.address ?? fields.site ?? fields.peer ?? fields.reach ?? ""),
+    cell: ({ fields }) =>
+      String(fields.error ?? fields.detail ?? fields.problem ?? fields.address ?? fields.site ?? fields.peer ?? fields.reach ?? ""),
   },
 ];
 

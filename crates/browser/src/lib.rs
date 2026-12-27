@@ -99,6 +99,31 @@ fn target() -> Result<&'static str> {
 }
 
 #[derive(Debug)]
+pub struct NotInstalled;
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the browser for this release is not installed")
+    }
+}
+
+impl std::error::Error for NotInstalled {}
+
+#[derive(Debug)]
+pub struct CheckPageFailed {
+    pub detail: String,
+    pub cert_date_invalid: bool,
+}
+
+impl std::fmt::Display for CheckPageFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no check page rendered: {}", self.detail)
+    }
+}
+
+impl std::error::Error for CheckPageFailed {}
+
+#[derive(Debug)]
 pub struct DidNotStart(pub String);
 
 impl std::fmt::Display for DidNotStart {
@@ -247,32 +272,36 @@ impl Browsers {
     }
 
     pub async fn install(&self) -> Result<PathBuf> {
-        self.put(false).await
+        self.put(InstallMode::IfMissing).await
     }
 
     pub async fn reinstall(&self) -> Result<PathBuf> {
-        self.put(true).await
+        self.put(InstallMode::IfDamaged).await
     }
 
-    async fn put(&self, again: bool) -> Result<PathBuf> {
+    pub async fn force_reinstall(&self) -> Result<PathBuf> {
+        self.put(InstallMode::Always).await
+    }
+
+    async fn put(&self, mode: InstallMode) -> Result<PathBuf> {
         let (name, sum) = pin().archive()?;
         let folder = self.folder();
         let held = self.hold().await?;
-        if !again && self.installed() {
+        if matches!(mode, InstallMode::IfMissing) && self.installed() {
             return Ok(folder);
         }
         let lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
-        let browsers = self.clone();
-        let done = tokio::task::spawn_blocking(move || {
-            if again {
-                browsers.intact()
-            } else {
-                browsers.installed()
+        if !matches!(mode, InstallMode::Always) {
+            let browsers = self.clone();
+            let done = tokio::task::spawn_blocking(move || match mode {
+                InstallMode::IfMissing => browsers.installed(),
+                InstallMode::IfDamaged => browsers.intact(),
+                InstallMode::Always => false,
+            })
+            .await?;
+            if done {
+                return Ok(folder);
             }
-        })
-        .await?;
-        if done {
-            return Ok(folder);
         }
         let staging = tempfile::Builder::new()
             .prefix(STAGING)
@@ -366,16 +395,89 @@ impl Browsers {
         .await?
     }
 
+    pub async fn probe_online(&self, timeout: Duration, need_clock: bool) -> Result<Option<i64>> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .timeout(timeout)
+            .build()?;
+        let pages: Vec<&str> = self.pages.iter().rev().map(String::as_str).collect();
+        let Some((&first, rest)) = pages.split_first() else {
+            return Err(CheckPageFailed {
+                detail: String::new(),
+                cert_date_invalid: false,
+            }
+            .into());
+        };
+        let mut rendered = false;
+        let mut failures = Vec::new();
+        let mut differences: Vec<(String, i64)> = Vec::new();
+        match probe_one(&client, first).await {
+            Ok(diff) => {
+                rendered = true;
+                if !need_clock {
+                    return Ok(None);
+                }
+                if let Some((host, seconds)) = diff {
+                    if seconds.unsigned_abs() <= CLOCK_LIMIT {
+                        return Ok(Some(seconds));
+                    }
+                    differences.push((host, seconds));
+                }
+            }
+            Err(error) => failures.push(error),
+        }
+        if !rest.is_empty() {
+            let results =
+                futures::future::join_all(rest.iter().map(|page| probe_one(&client, page))).await;
+            for result in results {
+                match result {
+                    Ok(diff) => {
+                        rendered = true;
+                        if !need_clock {
+                            return Ok(None);
+                        }
+                        if let Some((host, seconds)) = diff {
+                            if seconds.unsigned_abs() <= CLOCK_LIMIT
+                                || differences.iter().any(|(other, previous)| {
+                                    *other != host && previous.abs_diff(seconds) <= CLOCK_LIMIT
+                                })
+                            {
+                                return Ok(Some(seconds));
+                            }
+                            differences.push((host, seconds));
+                        }
+                    }
+                    Err(error) => failures.push(error),
+                }
+            }
+        }
+        if need_clock
+            && let Some((host, seconds)) = differences.first()
+            && differences.iter().all(|(other, _)| other == host)
+        {
+            return Ok(Some(*seconds));
+        }
+        if rendered {
+            return Ok(None);
+        }
+        let detail = failures.join("; ");
+        let cert_date_invalid = detail.contains("ERR_CERT_DATE_INVALID");
+        Err(CheckPageFailed {
+            detail,
+            cert_date_invalid,
+        }
+        .into())
+    }
+
     pub async fn check(&self) -> Result<Proof> {
         let policy = check_address_policy(&self.pages);
         self.check_with_policy(policy).await
     }
 
     pub async fn check_with_policy(&self, policy: AddressPolicy) -> Result<Proof> {
-        ensure!(
-            self.installed(),
-            "the browser for this release is not installed"
-        );
+        if !self.installed() {
+            return Err(NotInstalled.into());
+        }
         let folder = self.folder();
         let proxy = LoopbackProxy::start(policy, 20 * 1024 * 1024).await?;
         let (mut browser, mut handler, _profile) = launch_browser(
@@ -641,6 +743,13 @@ pub fn sweep_profiles(profiles: &Path) {
 }
 
 #[derive(Clone, Copy)]
+enum InstallMode {
+    IfMissing,
+    IfDamaged,
+    Always,
+}
+
+#[derive(Clone, Copy)]
 enum Lock {
     Shared,
     Exclusive,
@@ -849,12 +958,18 @@ fn sha256(path: &Path) -> Result<String> {
 }
 
 async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
-    let version = browser.version().await?.product;
-    ensure!(
-        version.rsplit('/').next() == Some(pin().version),
-        "the browser reports {version}, not the pinned {}",
-        pin().version
-    );
+    let version = browser
+        .version()
+        .await
+        .map_err(|error| DidNotStart(error.to_string()))?
+        .product;
+    if version.rsplit('/').next() != Some(pin().version) {
+        return Err(DidNotStart(format!(
+            "the browser reports {version}, not the pinned {}",
+            pin().version
+        ))
+        .into());
+    }
     let mut failures = Vec::new();
     let mut rendered = None;
     let mut differences: Vec<(String, i64, &String)> = Vec::new();
@@ -877,6 +992,7 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
                     differences.push((host, seconds, page));
                 }
             }
+            Ok(Err(error)) if error.is::<DidNotStart>() => return Err(error),
             Ok(Err(error)) => failures.push(format!("{page}: {error:#}")),
             Err(_) => failures.push(format!(
                 "{page}: no answer within {} s",
@@ -900,10 +1016,52 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
             clock_difference: None,
         });
     }
-    bail!("no check page rendered: {}", failures.join("; "))
+    let detail = failures.join("; ");
+    let cert_date_invalid = detail.contains("ERR_CERT_DATE_INVALID");
+    Err(CheckPageFailed {
+        detail,
+        cert_date_invalid,
+    }
+    .into())
 }
 
 pub const CLOCK_LIMIT: u64 = 5 * 60;
+
+async fn probe_one(client: &reqwest::Client, page: &str) -> Result<Option<(String, i64)>, String> {
+    let response = client
+        .get(page)
+        .send()
+        .await
+        .map_err(|error| format!("{page}: {error:#}"))?;
+    let received = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let final_url = response.url().as_str().to_owned();
+    let status = response.status();
+    if page.starts_with("https://") && !final_url.starts_with("https://") {
+        return Err(format!("{page}: ended at {final_url}, which is not HTTPS"));
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "{final_url}: answered with status {}",
+            status.as_u16()
+        ));
+    }
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect();
+    let host = response.url().host_str().map(str::to_owned);
+    let difference = clock_difference(received, &headers);
+    Ok(host.zip(difference))
+}
 
 fn clock_difference(received: i64, headers: &[(String, String)]) -> Option<i64> {
     let mut date = None;
@@ -926,7 +1084,10 @@ fn clock_difference(received: i64, headers: &[(String, String)]) -> Option<i64> 
 }
 
 async fn render(browser: &Browser, url: &str) -> Result<Option<(String, i64)>> {
-    let page = browser.new_page("about:blank").await?;
+    let page = browser
+        .new_page("about:blank")
+        .await
+        .map_err(|error| DidNotStart(error.to_string()))?;
     let result = async {
         let main = page.mainframe().await?;
         let mut events = page.event_listener::<EventResponseReceived>().await?;

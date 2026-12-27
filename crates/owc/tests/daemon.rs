@@ -1088,7 +1088,8 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
     let refused = |error: ClientError| match error {
         ClientError::Remote(error) => {
             assert_eq!(error.error_code(), ErrorCode::Incomplete);
-            assert!(error.message.contains("503"), "{}", error.message);
+            assert_eq!(error.message, "No internet. Connect. It unlocks by itself.");
+            assert!(!error.message.contains("503"), "{}", error.message);
         }
         other => panic!("expected a refusal, got {other}"),
     };
@@ -1130,13 +1131,16 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
         .await
         .unwrap();
     assert!(!status.browser.unwrap().complete());
-    let board = Client::connect(&data)
-        .await
-        .unwrap()
-        .reports()
-        .await
-        .unwrap();
-    assert!(board.reports.iter().all(|report| !report.renders_pages));
+    wait::until("board to report no internet lock reason", || async {
+        let board = Client::connect(&data).await.ok()?.reports().await.ok()?;
+        (!board.reports.is_empty()
+            && board.reports.iter().all(|report| {
+                !report.renders_pages
+                    && report.lock_reason == Some(owc_control::LockReason::NoInternet)
+            }))
+        .then_some(())
+    })
+    .await;
     answering.store(true, std::sync::atomic::Ordering::SeqCst);
     wait::complete(&data).await;
     Client::connect(&data)
@@ -1392,7 +1396,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
     wait::until("first browser check to fail", || async {
         let status = Client::connect(&data).await.ok()?.status().await.ok()?;
         let browser = status.browser?;
-        (browser.checked_at.is_some() && browser.problem.is_some()).then_some(())
+        (browser.checked_at.is_some() && browser.lock.is_some()).then_some(())
     })
     .await;
 
@@ -1445,7 +1449,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
     let rechecked = wait::until("peer to recheck after requiring sandbox", || async {
         let status = Client::connect(&data).await.ok()?.status().await.ok()?;
         let browser = status.browser?;
-        (!browser.complete() && browser.problem.is_some() && !browser.allow_no_sandbox)
+        (!browser.complete() && browser.lock.is_some() && !browser.allow_no_sandbox)
             .then_some(browser)
     })
     .await;
@@ -1456,7 +1460,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
 }
 
 #[tokio::test]
-async fn fleet_views_control_sql_and_cli_work_end_to_end() {
+async fn views_control_sql_and_cli_work_end_to_end() {
     use owc_control::{DeleteViewRequest, SaveViewRequest, ViewInfo};
     use std::collections::BTreeMap;
 
@@ -1781,7 +1785,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     assert!(empty_list.status.success(), "{empty_list:?}");
     assert_eq!(
         String::from_utf8(empty_list.stdout).unwrap().trim(),
-        "No fleet views saved yet."
+        "No views saved yet."
     );
 
     let dry_cli = run_cli(&[
@@ -1888,4 +1892,404 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
 
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn internet_drop_brief_blip_does_not_lock_while_sustained_drop_locks_and_unlocks() {
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
+
+    let (page, answering) = check_page::switchable_page();
+    answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![page],
+            ..check_page::browsers()
+        }),
+        online_check: owc::daemon::OnlineCheck {
+            probe_interval: Duration::from_millis(50),
+            retry_interval: Duration::from_millis(50),
+            lock_after: Duration::from_millis(400),
+            probe_timeout: Duration::from_millis(500),
+            clock_retry_interval: Duration::from_secs(60),
+        },
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+    wait::complete(&data).await;
+
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql("SELECT 1".into(), |_| {})
+        .await
+        .unwrap();
+
+    answering.store(false, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let status = Client::connect(&data)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert!(status.is_complete(), "{status:?}");
+    assert_eq!(status.effective_lock(), None);
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql("SELECT 1".into(), |_| {})
+        .await
+        .unwrap();
+
+    answering.store(false, std::sync::atomic::Ordering::SeqCst);
+    let locked = wait::until("peer to lock after sustained internet drop", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let lock = status.effective_lock()?;
+        (lock.reason == owc_control::LockReason::NoInternet).then_some(lock)
+    })
+    .await;
+    assert_eq!(locked, owc_control::PeerLock::no_internet());
+
+    let run_cli = |args: &[&str]| {
+        let root_path = root.path().to_path_buf();
+        let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        async move {
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+                .arg("--data")
+                .arg(&root_path)
+                .args(&args)
+                .output()
+                .await
+                .unwrap()
+        }
+    };
+
+    for args in [
+        &["sql", "SELECT 1"][..],
+        &["query", "example.test"][..],
+        &["crawl", &pattern_for(&server, "big.test/*"), "--limit", "1"][..],
+    ] {
+        let output = run_cli(args).await;
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            stderr.trim(),
+            format!("owc: {}", locked.refusal()),
+            "{args:?}"
+        );
+        assert!(!stderr.contains("503"), "{stderr}");
+        assert!(!stderr.contains("ERR_"), "{stderr}");
+    }
+
+    let status_out = run_cli(&["status", "--json"]).await;
+    assert!(status_out.status.success(), "{status_out:?}");
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["peer"]["complete"], false);
+    assert_eq!(status_json["peer"]["lock"]["reason"], "noInternet");
+    assert_eq!(status_json["peer"]["lock"]["title"], "No internet");
+    assert_eq!(
+        status_json["peer"]["lock"]["advice"],
+        "Connect. It unlocks by itself."
+    );
+
+    answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait::until(
+        "peer to unlock automatically when internet returns",
+        || async {
+            let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+            status.is_complete().then_some(())
+        },
+    )
+    .await;
+
+    let sql_ok = run_cli(&["sql", "SELECT 1"]).await;
+    assert!(sql_ok.status.success(), "{sql_ok:?}");
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn missing_browser_locks_with_browser_broken_and_refuses_cli_without_raw_errors() {
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
+
+    let empty_browser_home = tempfile::tempdir_in("/tmp").unwrap();
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            home: empty_browser_home.path().to_path_buf(),
+            archives: empty_browser_home
+                .path()
+                .join("missing")
+                .to_string_lossy()
+                .into_owned(),
+            pages: vec![check_page::check_page().to_owned()],
+            allow_no_sandbox: false,
+        }),
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+
+    let lock = wait::until("peer to lock with browser broken", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        status.effective_lock()
+    })
+    .await;
+    assert_eq!(lock, owc_control::PeerLock::browser_broken());
+
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+        .arg("--data")
+        .arg(root.path())
+        .args(["sql", "SELECT 1"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stderr.trim(), format!("owc: {}", lock.refusal()));
+    assert!(!stderr.contains("missing/"), "{stderr}");
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn missing_clock_reading_keeps_retrying_until_confirmed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let send_date = Arc::new(AtomicBool::new(false));
+    let send_date_flag = Arc::clone(&send_date);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = "<!doctype html><h1>OWC clock retry test</h1>";
+            let date_header = if send_date_flag.load(Ordering::SeqCst) {
+                format!(
+                    "Date: {}\r\n",
+                    chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT")
+                )
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 200 OK\r\n{date_header}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![format!("http://{address}/")],
+            ..check_page::browsers()
+        }),
+        online_check: owc::daemon::OnlineCheck {
+            probe_interval: Duration::from_secs(60),
+            retry_interval: Duration::from_millis(50),
+            lock_after: Duration::from_secs(60),
+            probe_timeout: Duration::from_secs(2),
+            clock_retry_interval: Duration::from_millis(100),
+        },
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+
+    wait::until("peer to complete with unconfirmed clock", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let browser = status.browser?;
+        (browser.complete()
+            && browser.problem.as_deref() == Some("This computer's clock could not be checked."))
+        .then_some(())
+    })
+    .await;
+
+    send_date.store(true, Ordering::SeqCst);
+
+    wait::until(
+        "peer to retry and confirm clock once Date header appears",
+        || async {
+            let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+            let browser = status.browser?;
+            (browser.complete() && browser.problem.is_none()).then_some(())
+        },
+    )
+    .await;
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn wrong_clock_peer_reports_wrong_clock_on_another_peers_board() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use tokio::process::Command;
+
+    let server = TestServer::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = "<!doctype html><h1>OWC wrong clock test</h1>";
+            let past = (chrono::Utc::now() - chrono::Duration::hours(2))
+                .format("%a, %d %b %Y %H:%M:%S GMT");
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 200 OK\r\nDate: {past}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let root_a = tempfile::tempdir_in("/tmp").unwrap();
+    let data_a = owc_control::peer_dir(root_a.path());
+    fs::create_dir(&data_a).unwrap();
+    Network::new(None).unwrap().initialise(&data_a).unwrap();
+
+    let options_a = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![format!("http://{address}/")],
+            ..check_page::browsers()
+        }),
+        ..DaemonOptions::default()
+    };
+    let daemon_a = tokio::spawn(serve_with_options(
+        data_a.clone(),
+        server.fetcher(),
+        options_a,
+        std::future::pending(),
+    ));
+    wait::peer_answers(&data_a, &daemon_a).await;
+
+    let peer_a_id = Client::connect(&data_a)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    let ticket = Client::connect(&data_a)
+        .await
+        .unwrap()
+        .invite()
+        .await
+        .unwrap();
+
+    let root_b = tempfile::tempdir_in("/tmp").unwrap();
+    let data_b = owc_control::peer_dir(root_b.path());
+    fs::create_dir(&data_b).unwrap();
+    Network::join(&ticket)
+        .unwrap()
+        .network
+        .initialise(&data_b)
+        .unwrap();
+    let daemon_b = tokio::spawn(serve(
+        data_b.clone(),
+        server.fetcher(),
+        std::future::pending(),
+    ));
+    wait::peer_answers(&data_b, &daemon_b).await;
+    wait::complete(&data_b).await;
+
+    wait::until(
+        "peer B to see peer A locked for wrong clock on the board",
+        || async {
+            let view = Client::connect(&data_b).await.ok()?.reports().await.ok()?;
+            view.reports
+                .iter()
+                .find(|report| report.peer_id == peer_a_id)
+                .filter(|report| {
+                    !report.renders_pages
+                        && report.lock_reason == Some(owc_control::LockReason::WrongClock)
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    let board_cmd = Command::new(env!("CARGO_BIN_EXE_owc"))
+        .args(["--data", root_b.path().to_str().unwrap(), "board"])
+        .output()
+        .await
+        .unwrap();
+    assert!(board_cmd.status.success(), "{board_cmd:?}");
+    let board_text = String::from_utf8(board_cmd.stdout).unwrap();
+    assert!(
+        board_text.contains(&format!("{}  ! wrong clock", &peer_a_id[..12])),
+        "{board_text}"
+    );
+    assert!(!board_text.contains("cannot render pages"), "{board_text}");
+
+    let json_cmd = Command::new(env!("CARGO_BIN_EXE_owc"))
+        .args(["--data", root_b.path().to_str().unwrap(), "board", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(json_cmd.status.success(), "{json_cmd:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&json_cmd.stdout).unwrap();
+    let entry = parsed["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["peerId"] == peer_a_id)
+        .unwrap();
+    assert_eq!(entry["rendersPages"], false);
+    assert_eq!(entry["lockReason"], "wrongClock");
+
+    Client::connect(&data_b)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    Client::connect(&data_a)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon_b.await.unwrap().unwrap();
+    daemon_a.await.unwrap().unwrap();
 }

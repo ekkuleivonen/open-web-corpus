@@ -56,8 +56,8 @@ export function LoadingProgress({
   useEffect(() => {
     if (!handleEscape) return;
     const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
-      if (box.current?.closest("[hidden]")) return;
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"], [data-locked-page]')) return;
+      if (box.current?.closest('[hidden], [inert], [aria-hidden="true"]')) return;
       cancel();
     };
     window.addEventListener("keydown", cancelOnEscape);

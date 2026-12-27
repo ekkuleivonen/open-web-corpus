@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1f, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x20, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -144,6 +144,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             damaged_files: vec![],
             connections: Default::default(),
             uptime: None,
+            lock: None,
         })
     );
 
@@ -424,21 +425,24 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         version: "145.0.7632.117".into(),
         page: None,
         browser: None,
-        problem: Some("the browser sandbox is unavailable".into()),
+        problem: None,
         checked_at: Some(1_800_000_000),
         sandbox_blocked: true,
         allow_no_sandbox: true,
         clock_problem: None,
         clock_difference: None,
+        lock: Some(owc_control::PeerLock::sandbox_blocked()),
     };
     let encoded_json = serde_json::to_string(&check).unwrap();
     assert!(encoded_json.contains("\"sandboxBlocked\":true"));
     assert!(encoded_json.contains("\"allowNoSandbox\":true"));
+    assert!(encoded_json.contains("\"reason\":\"sandboxBlocked\""));
     let decoded_json: BrowserCheck = serde_json::from_str(&encoded_json).unwrap();
     assert_eq!(decoded_json, check);
     let legacy_json: BrowserCheck = serde_json::from_str(r#"{"version":"145.0"}"#).unwrap();
     assert!(!legacy_json.sandbox_blocked);
     assert!(!legacy_json.allow_no_sandbox);
+    assert_eq!(legacy_json.lock, None);
 
     for allow in [true, false] {
         let mut expected = check.clone();
@@ -459,6 +463,26 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         handle.await.unwrap();
         assert_eq!(received, expected);
     }
+
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let reply = BrowserCheck {
+        lock: Some(owc_control::PeerLock::browser_broken()),
+        ..check.clone()
+    };
+    let expected_reinstall = reply.clone();
+    let handle = tokio::spawn(async move {
+        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(req, Request::browser_reinstall());
+        write_frame(&mut server, &Response::browser_reinstall(reply))
+            .await
+            .unwrap();
+    });
+    let received = Client::from_stream(client)
+        .reinstall_browser()
+        .await
+        .unwrap();
+    handle.await.unwrap();
+    assert_eq!(received, expected_reinstall);
 }
 
 #[tokio::test]
@@ -472,7 +496,6 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
         sql: "SELECT url, observed_at FROM captures".into(),
         description: "Most recently observed pages".into(),
         updated_at: 1_800_000_000,
-        author: "peer-1".into(),
         columns: vec![
             ViewColumn {
                 name: "url".into(),
@@ -635,4 +658,61 @@ async fn unsupported_crawl_reads_and_handover_ask_for_a_peer_restart() {
         let (error, ()) = tokio::join!(ask, answer);
         assert!(error.to_string().contains("restart the peer"), "{error}");
     }
+}
+
+#[test]
+fn peer_report_lock_reason_round_trips_and_decodes_older_reports_without_it() {
+    use owc_control::{
+        Contribution, LockReason,
+        reports::{PeerReport, Usage},
+    };
+
+    let report = PeerReport {
+        peer_id: "peer-1".into(),
+        fleet_id: "fleet-1".into(),
+        published: 1_800_000_000,
+        contribution: Contribution::default(),
+        usage: Usage::default(),
+        software_version: Some("0.1.32".into()),
+        renders_pages: false,
+        connection: None,
+        holds_archive: Some(true),
+        holds_index: Some(false),
+        not_ready: vec![],
+        reliability_step: Some(2),
+        total_step: None,
+        data_centre: None,
+        slow_disk: None,
+        displaced: None,
+        lock_reason: Some(LockReason::WrongClock),
+    };
+    let encoded = minicbor::to_vec(&report).unwrap();
+    let decoded: PeerReport = minicbor::decode(&encoded).unwrap();
+    assert_eq!(decoded, report);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["renders_pages"], false);
+    assert_eq!(json["lock_reason"], "wrongClock");
+
+    let mut legacy = Vec::new();
+    let mut encoder = Encoder::new(&mut legacy);
+    encoder.array(16).unwrap();
+    encoder.str("peer-1").unwrap();
+    encoder.str("fleet-1").unwrap();
+    encoder.u64(1_800_000_000).unwrap();
+    encoder.encode(Contribution::default()).unwrap();
+    encoder.encode(Usage::default()).unwrap();
+    encoder.null().unwrap();
+    encoder.bool(false).unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.array(0).unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    let legacy_decoded: PeerReport = minicbor::decode(&legacy).unwrap();
+    assert!(!legacy_decoded.renders_pages);
+    assert_eq!(legacy_decoded.lock_reason, None);
 }

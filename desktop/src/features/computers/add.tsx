@@ -260,9 +260,10 @@ function SignInForm({
   submit: (password: string | null) => void;
   close: () => void;
 }) {
+  const [password, setPassword] = useState("");
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    submit(String(new FormData(event.currentTarget).get("password") ?? "") || null);
+    submit(password || null);
   }
   const user = /^(?:ssh:\/\/)?([^@]+)@/.exec(ssh)?.[1];
   return (
@@ -280,6 +281,8 @@ function SignInForm({
               required
               name="password"
               type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
               autoComplete="off"
               aria-label="Password"
               placeholder={

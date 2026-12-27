@@ -178,7 +178,6 @@ test("buildSqlSchema includes active views under views namespace and skips broke
         sql: "SELECT url FROM pages",
         description: "",
         updated_at: 1,
-        author: "peer-a",
         columns: [{ name: "url", data_type: "Utf8", description: null }],
         uses: [],
         used_by: [],
@@ -189,7 +188,6 @@ test("buildSqlSchema includes active views under views namespace and skips broke
         sql: "SELECT * FROM views.missing",
         description: "",
         updated_at: 1,
-        author: "peer-a",
         columns: [],
         uses: ["missing"],
         used_by: [],
@@ -228,7 +226,6 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
       sql: 'SELECT site, price AS "Unit Price" FROM pages',
       description: "Product prices",
       updated_at: 1700000000000,
-      author: "peer-1",
       columns: [
         { name: "Unit Price", data_type: "Float64", description: "Should not appear in SQL bench sidebar" },
         { name: "ProductID", data_type: "Utf8", description: "Unique SKU" },
@@ -242,7 +239,6 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
       sql: "SELECT * FROM views.gone",
       description: "Broken downstream view",
       updated_at: 1700000000000,
-      author: "peer-1",
       columns: [],
       uses: ["gone"],
       used_by: [],
@@ -314,7 +310,6 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
       sql: "SELECT site, url FROM pages WHERE status = 200",
       description: "## Healthy pages\n\nIncludes **200 OK** captures from `pages`.",
       updated_at: 1700000000000,
-      author: "12D3KooWAuthorOne12345",
       columns: [
         { name: "site", data_type: "Utf8", description: "Registrable site name" },
         { name: "url", data_type: "Utf8", description: "Canonical URL" },
@@ -328,7 +323,6 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
       sql: "SELECT site, count(*) AS total FROM views.ok_pages GROUP BY site",
       description: "Per-site page totals",
       updated_at: 1700000001000,
-      author: "12D3KooWAuthorTwo12345",
       columns: [
         { name: "site", data_type: "Utf8", description: null },
         { name: "total", data_type: "Int64", description: "Count of healthy pages" },
@@ -384,7 +378,6 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   const { ViewsWorkspace } = load("@/features/views/views-screen");
   await dom.render(createElement(ViewsWorkspace, { scope }));
 
-  assert.doesNotMatch(document.body.textContent, /12D3KooWAuthor/);
   assert.match(document.body.textContent, /2 views/);
   assert.match(document.body.textContent, /views\.broken_summary/);
   assert.match(document.body.textContent, /views\.ok_pages/);
@@ -416,7 +409,7 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await flush();
 
   assert.equal(deleteCalls.length, 0);
-  assert.match(document.body.textContent, /Delete views\.ok_pages on all your computers\?/);
+  assert.match(document.body.textContent, /Delete views\.ok_pages\?/);
   assert.match(document.body.textContent, /Used by views\.broken_summary/);
 
   const depJump = [...document.querySelectorAll("section button")].find(
@@ -430,7 +423,7 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await act(async () => deleteBrokenBtn.click());
   await flush();
   assert.equal(deleteCalls.length, 0);
-  assert.match(document.body.textContent, /Delete views\.broken_summary on all your computers\?/);
+  assert.match(document.body.textContent, /Delete views\.broken_summary\?/);
 
   const confirmNormalBtn = [...document.querySelectorAll("button")].find(
     (btn) => btn.textContent.trim() === "Delete view",
@@ -463,7 +456,6 @@ const savedView = {
   sql: "SELECT site, price FROM pages",
   description: "Prices by site",
   updated_at: 1700000000000,
-  author: "peer-1",
   columns: [
     { name: "site", data_type: "Utf8", description: "Shop" },
     { name: "price", data_type: "Float64", description: "In pounds" },

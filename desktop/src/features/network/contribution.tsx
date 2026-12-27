@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -17,6 +18,8 @@ const fields = [
   { key: "disk_bytes", label: "Storage", unit: "GiB", scale: 2 ** 30, step: 1 },
 ] as const;
 
+type FieldKey = (typeof fields)[number]["key"];
+
 function units(field: (typeof fields)[number], value?: number | null) {
   if (value == null || value <= 0 || value >= field.scale) return field;
   if (field.key === "cpu_millicores") return { scale: 1, unit: "millicores", step: 1 };
@@ -26,6 +29,21 @@ function units(field: (typeof fields)[number], value?: number | null) {
 function quantize(value: number, scale: number, step: number) {
   if (step >= 1) return Math.floor(value / scale);
   return Math.max(step, Math.floor(value / scale / step) * step);
+}
+
+function initialValues(recommended: Contribution, limits: Limits): Record<FieldKey, string> {
+  const result = {} as Record<FieldKey, string>;
+  for (const field of fields) {
+    const rec = recommended[field.key];
+    const limit = limits[field.key];
+    const { scale, step } = units(field, limit ?? rec);
+    const max =
+      rec == null && limit == null
+        ? undefined
+        : quantize(Math.max(rec ?? 0, limit ?? 0), scale, step);
+    result[field.key] = String(limit == null ? (max ?? "") : quantize(limit, scale, step));
+  }
+  return result;
 }
 
 type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
@@ -75,49 +93,62 @@ export function Editor({
   save,
   cancel,
 }: Omit<Props, "save"> & { storedBytes?: number; save?: Props["save"]; cancel: () => void }) {
-  const [reset, restore] = useState(0);
+  const [reset, setReset] = useState(false);
+  const [values, setValues] = useState<Record<FieldKey, string>>(() => initialValues(recommended, limits));
   return (
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle>Edit contribution to {name}</DialogTitle>
-        <DialogDescription>
-          Limits are caps, not reservations. OWC uses less when resources are busy.
-        </DialogDescription>
-      </DialogHeader>
-      <form
-        className="space-y-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save?.(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
-        }}
-      >
-        {fields.map((field) => (
-          <Amount
-            key={`${field.key}:${reset}`}
-            field={field}
-            recommended={recommended[field.key]}
-            limit={reset ? undefined : limits[field.key]}
-          />
-        ))}
-        {storedBytes > 0 && (
-          <p className="text-xs text-muted-foreground">
-            The storage limit includes{" "}
-            {amount("disk_bytes", storedBytes)} already stored.
-            Lowering it won’t delete data.
-          </p>
-        )}
-        {!save && <p role="status">Wait for a fresh reply before saving.</p>}
-        <DialogFooter>
-          <Button className="mr-auto" variant="link" type="button" onClick={() => restore(reset + 1)}>
-            Restore recommendations
-          </Button>
-          <Button variant="outline" type="button" onClick={cancel}>
-            Cancel
-          </Button>
-          <Button disabled={!save}>Save changes</Button>
-        </DialogFooter>
-      </form>
-    </DialogContent>
+    <Dialog open onOpenChange={(next) => !next && cancel()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Edit contribution to {name}</DialogTitle>
+          <DialogDescription>
+            Limits are caps, not reservations. OWC uses less when resources are busy.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            save?.(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
+          }}
+        >
+          {fields.map((field) => (
+            <Amount
+              key={field.key}
+              field={field}
+              recommended={recommended[field.key]}
+              limit={reset ? undefined : limits[field.key]}
+              value={values[field.key]}
+              onChange={(next) => setValues((current) => ({ ...current, [field.key]: next }))}
+            />
+          ))}
+          {storedBytes > 0 && (
+            <p className="text-xs text-muted-foreground">
+              The storage limit includes{" "}
+              {amount("disk_bytes", storedBytes)} already stored.
+              Lowering it won’t delete data.
+            </p>
+          )}
+          {!save && <p role="status">Wait for a fresh reply before saving.</p>}
+          <DialogFooter>
+            <Button
+              className="mr-auto"
+              variant="link"
+              type="button"
+              onClick={() => {
+                setReset(true);
+                setValues(initialValues(recommended, {}));
+              }}
+            >
+              Restore recommendations
+            </Button>
+            <Button variant="outline" type="button" onClick={cancel}>
+              Cancel
+            </Button>
+            <Button disabled={!save}>Save changes</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -125,10 +156,14 @@ function Amount({
   field,
   recommended,
   limit,
+  value,
+  onChange,
 }: {
   field: (typeof fields)[number];
   recommended: number | null;
   limit?: number | null;
+  value: string;
+  onChange: (value: string) => void;
 }) {
   const { key, label } = field;
   const { unit, scale, step } = units(field, limit ?? recommended);
@@ -136,9 +171,6 @@ function Amount({
     recommended == null && limit == null
       ? undefined
       : quantize(Math.max(recommended ?? 0, limit ?? 0), scale, step);
-  const [value, setValue] = useState(
-    String(limit == null ? (max ?? "") : quantize(limit, scale, step)),
-  );
   return (
     <div className="space-y-1.5 text-sm">
       <label className="flex items-baseline justify-between gap-3 font-medium" htmlFor={key}>
@@ -159,7 +191,7 @@ function Amount({
             max={max}
             step={step}
             value={Number(value)}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => onChange(e.target.value)}
           />
         )}
         <Input
@@ -171,7 +203,7 @@ function Amount({
           max={max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale)}
           step={step}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
         />
         <span className="text-xs text-muted-foreground">{unit}</span>
       </div>

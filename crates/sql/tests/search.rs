@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use owc_sql::views::{FleetView, validate_save};
+use owc_sql::views::{View, validate_save};
 use owc_sql::{QueryLimits, Value, ask, ask_snapshot, ask_with_views};
 use owc_store::{
     CaptureRecord, ReadView, Readers, Segment, Store, build_missing_rows, build_missing_text,
@@ -236,9 +236,9 @@ async fn a_search_that_cannot_be_answered_is_an_error_and_never_an_empty_answer(
 }
 
 #[tokio::test]
-async fn a_fleet_view_can_search() {
+async fn a_view_can_search() {
     let pages = legal();
-    let view = FleetView {
+    let view = View {
         name: "arbitration".into(),
         sql: "SELECT url, site, score FROM search('\"mandatory arbitration\"')".into(),
         description: String::new(),

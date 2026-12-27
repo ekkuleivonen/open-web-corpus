@@ -16,7 +16,7 @@
 
 **Peer** — One running copy of Open Web Corpus.
 
-**Complete peer** — A peer whose browser for its release has rendered a real page since it started and whose clock has not been found to be more than five minutes out. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. The peer is locked while it checks again after a clock jump.
+**Complete peer** — A peer whose browser for its release has rendered a real page since it started, whose internet connection is working, whose clock has not been found to be more than five minutes out and which has not been removed from its network. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. When a peer cannot be used, it locks with one plain reason and one fix; it also locks after about a minute if the internet drops while it is running, or while it checks again after a clock jump.
 
 **Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
 
@@ -186,7 +186,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Selector** — A CSS pattern, such as `article h2`, that picks elements of a saved page. In SQL, `css('article h2')` is true when the row’s node matches it. What sits in a `<template>` never matches. Selectors that need a live browser, such as `a:hover`, are errors.
 
-**SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
+**SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a saved **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
 
 **Selection** — What you highlighted in **Content** in **Browse**: text, JSON values or CSV cells. It says where in the page the thing sits, as far as Browse can tell.
 
@@ -196,13 +196,13 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. For a page about one thing, its twins are on other pages of the site.
 
-**View proposal** — SQL, with a name, a description and a note on each column, that a local **AI harness** suggests for a new fleet **view** of a **selection** and its **twins**. It gets the HTML around the selection and a few saved pages with a similar layout, and checks other pages too. The harness can only read. You decide whether to save the view.
+**View proposal** — SQL, with a name, a description and a note on each column, that a local **AI harness** suggests for a new **view** of a **selection** and its **twins**. It gets the HTML around the selection and a few saved pages with a similar layout, and checks other pages too. The harness can only read. You decide whether to save the view.
 
-**View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
+**View** — A named, documented, plain (unmaterialised) SQL query saved on this **peer** under the `views.*` schema, queryable like any corpus table without storing extra rows.
 
 **Browse** — The desktop web data browser view for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.
 
-**Agent** — The desktop investigation view inside a **Research** where you work with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
+**Agent** — The desktop investigation view inside a **Research** where you work with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or saved **view** changes against the **connected peer**.
 
 **Research** — An independent scope of work in the desktop app combining **Browse**, **SQL** and **Agent** views while keeping each view’s state intact as you switch between them. Manage researches and peer/network screens (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**) from the auto-hiding left sidebar.
 

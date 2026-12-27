@@ -23,7 +23,7 @@ use owc_control::{Client, ClientError, StatusInfo, Value, resolve_data_dir};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
@@ -52,6 +52,7 @@ struct PeerStatus {
     board_peers: u32,
     waiting: Option<&'static str>,
     browser: Option<owc_control::BrowserCheck>,
+    lock: Option<owc_control::PeerLock>,
     fetch_memory: Option<owc_control::FetchMemory>,
     software_version: Option<String>,
     solo: bool,
@@ -62,6 +63,7 @@ impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         let solo = info.is_solo();
         let waiting = info.waiting();
+        let lock = info.effective_lock();
         PeerStatus {
             network_id: info.network_id,
             fleet_id: info.fleet_id,
@@ -74,6 +76,7 @@ impl From<StatusInfo> for PeerStatus {
             board_peers: info.board_peers,
             waiting,
             browser: info.browser,
+            lock,
             fetch_memory: info.fetch_memory,
             software_version: info.software_version,
             solo,
@@ -355,11 +358,59 @@ async fn install_browser(data: PathBuf) {
     }
 }
 
+pub(crate) fn show_service_notice(app: Option<&AppHandle>, notice: Option<String>) {
+    let Some(notice) = notice else {
+        return;
+    };
+    eprintln!("{notice}");
+    if let Some(app) = app {
+        app.dialog()
+            .message(notice)
+            .title("Startup after reboot")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
+}
+
+pub(crate) async fn show_service_notice_and_wait(app: &AppHandle, notice: Option<String>) {
+    let Some(notice) = notice else {
+        return;
+    };
+    eprintln!("{notice}");
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .message(notice)
+            .title("Startup after reboot")
+            .kind(MessageDialogKind::Warning)
+            .blocking_show();
+    })
+    .await;
+}
+
 async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
-    run_owc(owc, data, &["peer", "start"]).await
+    let (stdout, notice) = start_peer_with_notice(owc, data).await?;
+    show_service_notice(None, notice);
+    Ok(stdout)
+}
+
+async fn start_peer_with_notice(
+    owc: &Path,
+    data: &Path,
+) -> Result<(String, Option<String>), String> {
+    run_owc_with_notice(owc, data, &["peer", "start"]).await
 }
 
 async fn run_owc(owc: &Path, data: &Path, args: &[&str]) -> Result<String, String> {
+    let (stdout, _) = run_owc_with_notice(owc, data, args).await?;
+    Ok(stdout)
+}
+
+async fn run_owc_with_notice(
+    owc: &Path,
+    data: &Path,
+    args: &[&str],
+) -> Result<(String, Option<String>), String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
         .arg("--data")
@@ -369,10 +420,14 @@ async fn run_owc(owc: &Path, data: &Path, args: &[&str]) -> Result<String, Strin
         .output()
         .await
         .map_err(|error| format!("could not run {}: {error}", owc.display()))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
-    }
     let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if output.status.success() {
+        let notice = owc_control::service::extract_service_notice(&said);
+        return Ok((
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            notice,
+        ));
+    }
     if said.is_empty() {
         Err(format!(
             "owc {} stopped with {}",
@@ -407,6 +462,18 @@ async fn set_browser_sandbox(
     allow_no_sandbox: bool,
 ) -> Result<owc_control::BrowserCheck, String> {
     update_browser_sandbox(&state.session(generation)?, allow_no_sandbox).await
+}
+
+async fn run_reinstall_browser(session: &Session) -> Result<owc_control::BrowserCheck, String> {
+    session.call(true, None, Client::reinstall_browser).await
+}
+
+#[tauri::command]
+async fn reinstall_browser(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<owc_control::BrowserCheck, String> {
+    run_reinstall_browser(&state.session(generation)?).await
 }
 
 #[tauri::command]
@@ -687,6 +754,7 @@ pub fn run() {
             logs,
             status,
             set_browser_sandbox,
+            reinstall_browser,
             peer_reports,
             connection::peer_action,
             connection::local::choose_setup_file,

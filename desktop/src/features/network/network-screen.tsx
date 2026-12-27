@@ -17,7 +17,7 @@ import { copyText } from "@/lib/native";
 import { useStore } from "@/lib/store";
 import { amount, count, formatNumber, networkLabel } from "@/lib/text";
 import {
-  byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
+  byPlace, display, distribution, median, names, placeName, readings, resources, unavailableReason, unknown, usage,
   type Metric, type Resource,
 } from "./reports";
 
@@ -398,7 +398,8 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
           report.fleet_id.toLowerCase().includes(query) ||
           (report.contribution.ip_country ?? "").toLowerCase().includes(query) ||
           (report.software_version ?? "").toLowerCase().includes(query) ||
-          (report.connection ?? "not known yet").includes(query),
+          (report.connection ?? "not known yet").includes(query) ||
+          (unavailableReason(report) ?? "").toLowerCase().includes(query),
       )
     : reports;
   return (
@@ -412,7 +413,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
             <Input
               type="search"
               aria-label="Filter peers"
-              placeholder="Filter by peer ID, owner, country, version or connection…"
+              placeholder="Filter by peer ID, owner, country, version, connection or status…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               className="h-7 max-w-sm text-xs"
@@ -448,7 +449,9 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
               </tr>
             </thead>
             <tbody>
-              {visible.map((report) => (
+              {visible.map((report) => {
+                const reason = unavailableReason(report);
+                return (
                 <tr key={report.peer_id} className={`border-b ${report.peer_id === connected ? "bg-accent/60" : ""}`}>
                   <td className="pl-0! text-left font-mono" title={report.peer_id}>
                     <button
@@ -462,6 +465,14 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
                     </button>
                     {report.peer_id === connected && (
                       <span className="ml-1.5 font-sans text-[11px] font-medium text-info-foreground">Connected</span>
+                    )}
+                    {reason && (
+                      <span
+                        className="ml-1.5 font-sans text-[11px] font-medium text-warning-foreground"
+                        title="Does not dispatch or fetch"
+                      >
+                        {reason}
+                      </span>
                     )}
                   </td>
                   <td className="text-left font-mono text-muted-foreground" title={report.fleet_id}>
@@ -488,7 +499,8 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
                     <Timestamp value={new Date(report.published * 1000).toISOString()} />
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -621,7 +621,7 @@ fn render_context_item(item: &ContextItem, selections_budget: usize) -> String {
         } => {
             let clean_name = bounded_inline(name, MAX_IDENTIFIER_BYTES);
             let clean_name = clean_name.strip_prefix("views.").unwrap_or(&clean_name);
-            let _ = write!(block, "\n- Fleet view: views.{clean_name}");
+            let _ = write!(block, "\n- View: views.{clean_name}");
             if let Some(desc) = description
                 .as_deref()
                 .map(|d| bounded_inline(d, MAX_VIEW_DESCRIPTION_BYTES))
@@ -930,10 +930,7 @@ mod tests {
         );
         assert!(!rendered.contains('\r'));
         assert!(!rendered.contains('\u{2028}'));
-        assert!(
-            rendered.contains("Fleet view: views.ok_pages"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("View: views.ok_pages"), "{rendered}");
         assert!(
             rendered.contains("Description: Latest OK pages"),
             "{rendered}"

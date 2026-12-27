@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use owc::network::Membership;
-use owc_control::{Client, DeleteViewRequest, SaveViewRequest, peer_dir};
+use owc_control::{Client, SaveViewRequest, peer_dir};
 use owc_store::{CaptureRecord, Segment, header, scan_capture_ranges, signed_capture};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -508,7 +508,7 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
 }
 
 #[tokio::test]
-async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_views_keep_existing() {
+async fn crash_between_staging_renames_recovers_solo_peer_and_move_keeps_local_views() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
     let created = run_cli(&[
@@ -577,32 +577,10 @@ async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_view
         .save_view(SaveViewRequest {
             name: "shared_name".into(),
             sql: "SELECT url FROM pages LIMIT 1".into(),
-            description: "Existing fleet view".into(),
+            description: "Host view".into(),
             column_descriptions: BTreeMap::new(),
             create_only: false,
             dry_run: false,
-        })
-        .await
-        .unwrap();
-    Client::connect(&host_peer)
-        .await
-        .unwrap()
-        .save_view(SaveViewRequest {
-            name: "deleted_shared".into(),
-            sql: "SELECT url FROM pages LIMIT 2".into(),
-            description: "Will be deleted".into(),
-            column_descriptions: BTreeMap::new(),
-            create_only: false,
-            dry_run: false,
-        })
-        .await
-        .unwrap();
-    Client::connect(&host_peer)
-        .await
-        .unwrap()
-        .delete_view(DeleteViewRequest {
-            name: "deleted_shared".into(),
-            cascade: false,
         })
         .await
         .unwrap();
@@ -619,28 +597,13 @@ async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_view
     assert!(fleet_invite.status.success());
     let fleet_ticket = fs::read(&fleet_invite_path).unwrap();
 
-    stop_peer(host_dir.path()).await;
-
     Client::connect(&peer)
         .await
         .unwrap()
         .save_view(SaveViewRequest {
             name: "shared_name".into(),
             sql: "SELECT url FROM pages LIMIT 99".into(),
-            description: "Solo conflicting view".into(),
-            column_descriptions: BTreeMap::new(),
-            create_only: false,
-            dry_run: false,
-        })
-        .await
-        .unwrap();
-    Client::connect(&peer)
-        .await
-        .unwrap()
-        .save_view(SaveViewRequest {
-            name: "deleted_shared".into(),
-            sql: "SELECT url FROM pages LIMIT 42".into(),
-            description: "Solo resurrecting deleted view".into(),
+            description: "Local moved view".into(),
             column_descriptions: BTreeMap::new(),
             create_only: false,
             dry_run: false,
@@ -670,46 +633,25 @@ async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_view
     wait_complete(&peer).await;
     wait_moved(dir.path()).await;
 
-    assert!(
-        run_cli(&["--data", host_data, "peer", "start"])
-            .await
-            .status
-            .success()
-    );
-    wait_complete(&host_peer).await;
-
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let views = Client::connect(&peer)
-            .await
-            .unwrap()
-            .list_views()
-            .await
-            .unwrap();
-        let host_views = Client::connect(&host_peer)
-            .await
-            .unwrap()
-            .list_views()
-            .await
-            .unwrap();
-        let has_shared = views.iter().find(|v| v.name == "shared_name");
-        let has_unique = views.iter().find(|v| v.name == "unique_solo");
-        let has_deleted = views.iter().any(|v| v.name == "deleted_shared");
-        let host_has_unique = host_views.iter().any(|v| v.name == "unique_solo");
-        if let (Some(shared), Some(_)) = (has_shared, has_unique)
-            && shared.description == "Existing fleet view"
-            && !has_deleted
-            && host_has_unique
-        {
-            assert_eq!(shared.sql, "SELECT url FROM pages LIMIT 1");
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "views did not converge: joined={views:?} host={host_views:?}"
-        );
-        sleep(Duration::from_millis(200)).await;
-    }
+    let views = Client::connect(&peer)
+        .await
+        .unwrap()
+        .list_views()
+        .await
+        .unwrap();
+    let host_views = Client::connect(&host_peer)
+        .await
+        .unwrap()
+        .list_views()
+        .await
+        .unwrap();
+    let local_shared = views.iter().find(|v| v.name == "shared_name").unwrap();
+    assert_eq!(local_shared.description, "Local moved view");
+    assert_eq!(local_shared.sql, "SELECT url FROM pages LIMIT 99");
+    assert!(views.iter().any(|v| v.name == "unique_solo"));
+    assert_eq!(host_views.len(), 1);
+    assert_eq!(host_views[0].name, "shared_name");
+    assert_eq!(host_views[0].description, "Host view");
 
     stop_peer(dir.path()).await;
     stop_peer(host_dir.path()).await;

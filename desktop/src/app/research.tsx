@@ -233,11 +233,13 @@ export function ResearchProvider({
   scope,
   browseFetchOptions,
   crawlWatchOptions,
+  suspended = false,
   children,
 }: {
   scope: Scope;
   browseFetchOptions?: BrowseFetchOptions;
   crawlWatchOptions?: CrawlWatchOptions;
+  suspended?: boolean;
   children: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -1295,9 +1297,10 @@ export function ResearchProvider({
   });
 
   useEffect(() => {
+    if (suspended) return;
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [suspended]);
 
   const current = activeResearch(state);
 

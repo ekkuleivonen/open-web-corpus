@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use owc_control::{Client, MAX_INVITATION, check_network_name};
+use owc_control::{Client, MAX_INVITATION_INPUT, check_network_name};
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -66,17 +66,20 @@ pub async fn choose_setup_file(app: AppHandle) -> Result<Option<PathBuf>, String
 async fn invitation(path: &Path) -> Result<Vec<u8>, String> {
     let invalid = "Choose a regular file containing one invitation.";
     let meta = tokio::fs::metadata(path).await.map_err(|_| invalid)?;
-    if !meta.is_file() || meta.len() > MAX_INVITATION as u64 + 2 {
+    if !meta.is_file() || meta.len() > MAX_INVITATION_INPUT as u64 {
         return Err(invalid.into());
     }
     let mut bytes = Vec::new();
     tokio::fs::File::open(path)
         .await
         .map_err(|_| invalid)?
-        .take(MAX_INVITATION as u64 + 3)
+        .take(MAX_INVITATION_INPUT as u64 + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| invalid)?;
+    if bytes.len() > MAX_INVITATION_INPUT {
+        return Err(invalid.into());
+    }
     Ok(bytes)
 }
 
@@ -97,8 +100,10 @@ impl Connections {
         input: Input,
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
-        self.setup_in(generation, &self.local_data, input, confirmation)
-            .await
+        let (stdout, _) = self
+            .setup_in(generation, &self.local_data, input, confirmation)
+            .await?;
+        Ok(stdout)
     }
 
     async fn setup_in(
@@ -107,7 +112,7 @@ impl Connections {
         data_dir: &Path,
         input: Input,
         confirmation: Option<Confirmation>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<String>), String> {
         self.check_setup_generation(generation)?;
         let mut command = Command::new(bundled_owc()?);
         command.arg("--data").arg(data_dir);
@@ -119,7 +124,7 @@ impl Connections {
                     .arg(format!("--name={name}"));
                 None
             }
-            Source::Paste(text) if text.len() <= MAX_INVITATION + 2 => Some(text.into_bytes()),
+            Source::Paste(text) if text.len() <= MAX_INVITATION_INPUT => Some(text.into_bytes()),
             Source::Paste(_) => return Err("The invitation is too long.".into()),
             Source::File(path) => Some(invitation(&path).await?),
         };
@@ -167,29 +172,46 @@ impl Connections {
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
         self.check_setup_generation(generation).map_err(|_| LOST)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr);
-            let message = message.rsplit("owc: ").next().unwrap_or_default().trim();
+            let message = stderr.rsplit("owc: ").next().unwrap_or_default().trim();
             return Err(if message.is_empty() {
                 LOST.into()
             } else {
                 message.into()
             });
         }
-        Ok(String::from_utf8(output.stdout)
-            .map_err(|_| LOST)?
-            .trim()
-            .into())
+        let notice = owc_control::service::extract_service_notice(&stderr);
+        Ok((
+            String::from_utf8(output.stdout)
+                .map_err(|_| LOST)?
+                .trim()
+                .into(),
+            notice,
+        ))
     }
 
+    #[cfg(test)]
     async fn finish_setup(
         &self,
         generation: u64,
         input: Input,
         confirmation: Confirmation,
     ) -> Result<Choices, String> {
+        let (choices, _) = self
+            .finish_setup_with_notice(generation, input, confirmation)
+            .await?;
+        Ok(choices)
+    }
+
+    async fn finish_setup_with_notice(
+        &self,
+        generation: u64,
+        input: Input,
+        confirmation: Confirmation,
+    ) -> Result<(Choices, Option<String>), String> {
         let target = Target::local();
-        let peer_id = self
+        let (peer_id, notice) = self
             .setup_in(generation, &self.local_data, input, Some(confirmation))
             .await?;
         let peer = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
@@ -209,7 +231,7 @@ impl Connections {
             true,
         )
         .map_err(|_| LOST)?;
-        Ok(self.snapshot())
+        Ok((self.snapshot(), notice))
     }
 
     pub(super) async fn review_delete(&self, generation: u64) -> Result<serde_json::Value, String> {
@@ -235,7 +257,16 @@ impl Connections {
         self.forget_local(generation).map_err(|_| LOST.into())
     }
 
+    #[cfg(test)]
     pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
+        let (choices, _) = self.quick_start_with_notice(generation).await?;
+        Ok(choices)
+    }
+
+    pub(crate) async fn quick_start_with_notice(
+        &self,
+        generation: u64,
+    ) -> Result<(Choices, Option<String>), String> {
         self.check_generation(generation)?;
         if self
             .snapshot()
@@ -246,17 +277,14 @@ impl Connections {
             return Err("This computer already has a saved peer.".into());
         }
         let existing = reads::local_peer(&self.local_data).await?;
-        let peer_id = match existing {
-            Some(peer) if matches!(peer.state, PeerState::Running | PeerState::Incompatible) => {
-                peer.peer_id
-            }
-            Some(peer) if matches!(peer.state, PeerState::Stopped) => {
-                crate::start_peer(&bundled_owc()?, &self.local_data).await?;
-                let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
-                if started.peer_id != peer.peer_id || !matches!(started.state, PeerState::Running) {
-                    return Err(LOST.into());
-                }
-                started.peer_id
+        let (peer_id, notice) = match existing {
+            Some(peer)
+                if matches!(
+                    peer.state,
+                    PeerState::Running | PeerState::Stopped | PeerState::Incompatible
+                ) =>
+            {
+                (peer.peer_id, None)
             }
             Some(_) => return Err("An existing peer on this computer did not answer.".into()),
             None => {
@@ -274,19 +302,20 @@ impl Connections {
                     .map_err(|_| LOST)?
                     .map_err(|_| LOST)?;
                 self.check_generation(generation).map_err(|_| LOST)?;
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 if !output.status.success() {
-                    let message = String::from_utf8_lossy(&output.stderr);
-                    return Err(if message.trim().is_empty() {
+                    return Err(if stderr.trim().is_empty() {
                         LOST.into()
                     } else {
-                        message.trim().into()
+                        stderr.trim().into()
                     });
                 }
+                let notice = owc_control::service::extract_service_notice(&stderr);
                 let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
                 if !matches!(started.state, PeerState::Running) {
                     return Err(LOST.into());
                 }
-                started.peer_id
+                (started.peer_id, notice)
             }
         };
         let target = Target::local();
@@ -303,16 +332,19 @@ impl Connections {
             true,
         )
         .map_err(|_| LOST)?;
-        Ok(self.snapshot())
+        Ok((self.snapshot(), notice))
     }
 }
 
 #[tauri::command]
 pub async fn quick_start(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
 ) -> Result<Choices, String> {
-    state.quick_start(generation).await
+    let (choices, notice) = state.quick_start_with_notice(generation).await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(choices)
 }
 
 #[tauri::command]
@@ -348,12 +380,17 @@ pub async fn review_setup(
 
 #[tauri::command]
 pub async fn finish_setup(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
     input: Input,
     confirmation: Confirmation,
 ) -> Result<Choices, String> {
-    state.finish_setup(generation, input, confirmation).await
+    let (choices, notice) = state
+        .finish_setup_with_notice(generation, input, confirmation)
+        .await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(choices)
 }
 
 #[tauri::command]
@@ -774,5 +811,112 @@ mod tests {
         let ssh_loaded = Connections::load(ssh_only_path, dir.path().into()).unwrap();
         assert_eq!(ssh_loaded.snapshot().saved.len(), 1);
         assert_eq!(ssh_loaded.snapshot().selected, None);
+    }
+
+    #[tokio::test]
+    async fn wrapped_invitations_work_when_pasted_or_opened_and_damaged_ones_fail() {
+        let laptop = Computer::new();
+        let create = || Source::Create("Nordic news".into());
+        let reviewed = laptop.review(create(), "create").await;
+        let first = laptop.finish(create(), reviewed).await;
+        let session = laptop.1.active().unwrap();
+        let ticket = session.call(false, None, Client::invite).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("invitation");
+        let invite = ["fleet", "invite", path.to_str().unwrap()];
+        crate::run_owc(&bundled_owc().unwrap(), laptop.0.path(), &invite)
+            .await
+            .unwrap();
+        let private = std::fs::read_to_string(&path).unwrap();
+        let wrap = |text: &str| {
+            text.trim()
+                .as_bytes()
+                .chunks(39)
+                .enumerate()
+                .map(|(i, chunk)| {
+                    let s = std::str::from_utf8(chunk).unwrap();
+                    match i % 3 {
+                        0 => format!("{s}\n"),
+                        1 => format!("  {s}\r\n"),
+                        _ => format!("\t{s} \n"),
+                    }
+                })
+                .collect::<String>()
+        };
+
+        let wrapped_network = wrap(&ticket);
+        let pasted = Computer::new();
+        let review = pasted
+            .review(Source::Paste(wrapped_network.clone()), "network")
+            .await;
+        let joined = pasted.finish(Source::Paste(wrapped_network), review).await;
+        assert_eq!(joined.network_id, first.network_id);
+        assert_ne!(joined.fleet_id, first.fleet_id);
+
+        let wrapped_fleet = wrap(&private);
+        std::fs::write(&path, &wrapped_fleet).unwrap();
+        let opened = Computer::new();
+        let review = opened.review(Source::File(path.clone()), "fleet").await;
+        let joined_fleet = opened.finish(Source::File(path.clone()), review).await;
+        assert_eq!(joined_fleet.network_id, first.network_id);
+        assert_eq!(joined_fleet.fleet_id, first.fleet_id);
+
+        let mut tampered = ticket.as_bytes().to_owned();
+        let mid = tampered.len() / 2;
+        tampered[mid] = if tampered[mid] == b'a' { b'b' } else { b'a' };
+        let tampered = wrap(std::str::from_utf8(&tampered).unwrap());
+        let truncated = wrap(&ticket[..ticket.len() - 5]);
+        let checker = Computer::new();
+        for bad in [Source::Paste(tampered), Source::Paste(truncated.clone())] {
+            assert!(
+                checker
+                    .1
+                    .setup(checker.1.snapshot().generation, Input { source: bad }, None)
+                    .await
+                    .is_err()
+            );
+        }
+        std::fs::write(&path, truncated).unwrap();
+        assert!(
+            checker
+                .1
+                .setup(
+                    checker.1.snapshot().generation,
+                    Input {
+                        source: Source::File(path),
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn quick_start_leaves_an_already_stopped_peer_stopped() {
+        let computer = Computer::new();
+        crate::run_owc(
+            &bundled_owc().unwrap(),
+            computer.0.path(),
+            &["network", "create", "--yes", "--no-start"],
+        )
+        .await
+        .unwrap();
+        let before = reads::local_peer(computer.0.path()).await.unwrap().unwrap();
+        assert_eq!(before.state, PeerState::Stopped);
+
+        let choices = computer
+            .1
+            .quick_start(computer.1.snapshot().generation)
+            .await
+            .unwrap();
+        assert_eq!(choices.selected, Some(Target::local()));
+        assert_eq!(choices.saved.len(), 1);
+        assert_eq!(choices.saved[0].peer_id, before.peer_id);
+
+        let after = reads::local_peer(computer.0.path()).await.unwrap().unwrap();
+        assert_eq!(after.state, PeerState::Stopped);
+        let status = computer.1.active().unwrap().status().await.unwrap();
+        assert!(status.peer.is_none());
     }
 }

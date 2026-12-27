@@ -18,7 +18,7 @@ If the installer says it added the folder to your `PATH`, open a new terminal or
 owc --version
 ```
 
-The [desktop app](../README.md#try-it) has its own installer, which doesn’t add `owc` to your `PATH`. To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks), run `cargo build -p owc` and add `target/debug` to your `PATH`.
+The [desktop app](../README.md#try-it) installer also links `owc` into `~/.local/bin` and adds that folder to your `PATH`. If the desktop app is installed and you want the headless command only, uninstall the desktop app first (`curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh -s -- --uninstall`). To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks), run `cargo build -p owc` and add `target/debug` to your `PATH`.
 
 ## Create a network and start its peer
 
@@ -89,6 +89,8 @@ Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to 
 ## Keep using OWC
 
 On first launch, the desktop app starts a local peer in [solo mode](glossary.md) in the default folder (`~/.local/share/owc`) so you can crawl, browse, query and save views without joining a network first. To work with others, choose **Join a network** in the status bar. [Your pages and saved views come along](running-a-peer.md#move-to-another-network). From the command line, run `owc network create --solo` for solo mode, `owc network create` to start a network (or promote a solo peer in place) and `owc peer start` to resume a stopped peer. Neither copies a separate `--data` trial folder’s key or captures.
+
+A peer in the default folder automatically sets up a [boot service](running-a-peer.md#automatic-startup-after-a-reboot) so it starts by itself after a reboot and restarts after a crash, while `owc peer stop` keeps it stopped until you start it again. On Linux servers, OWC tries to enable systemd lingering so the peer starts before anyone logs in, and prints the `sudo loginctl enable-linger` command if administrator permission is needed. Separate `--data` folders never install a boot service.
 
 If inviting someone or adding a computer starts a network, OWC suggests a name from your account on this computer. Choose the name before you confirm. People you invite will see it and you can’t rename the network later.
 

@@ -1508,15 +1508,18 @@ async fn the_same_checkpoint_reports_a_clock_lock_then_damage_before_a_memory_sh
             Some(expected.to_string())
         );
     }
-    let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
+    let lock =
+        owc_control::PeerLock::wrong_clock(Some("This computer's clock is 26 hours ahead.".into()));
+    let problem = lock.refusal();
     c.service.set_browser_check(owc_control::BrowserCheck {
-        clock_problem: Some(problem.into()),
+        clock_problem: Some(problem.clone()),
+        lock: Some(lock),
         ..c.service.browser_check()
     });
     c.service.keep.refresh(Vec::new());
     assert_eq!(
         c.service.saved_status(key)?.reason.as_deref(),
-        Some(problem)
+        Some(problem.as_str())
     );
     Ok(())
 }

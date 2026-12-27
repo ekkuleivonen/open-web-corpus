@@ -2,11 +2,29 @@ import * as React from "react"
 import { cn } from "cn"
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
+import { DialogSuspension } from "@/components/ui/dialog"
 
 function DropdownMenu({
+  open,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+  const suspended = React.useContext(DialogSuspension)
+  if (open === undefined) {
+    return (
+      <DropdownMenuPrimitive.Root
+        key={suspended ? "suspended" : "active"}
+        data-slot="dropdown-menu"
+        {...props}
+      />
+    )
+  }
+  return (
+    <DropdownMenuPrimitive.Root
+      data-slot="dropdown-menu"
+      {...props}
+      open={suspended ? false : open}
+    />
+  )
 }
 
 function DropdownMenuPortal({

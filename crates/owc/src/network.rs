@@ -9,6 +9,7 @@ use owc_control::{MAX_INVITATION, check_network_name};
 use owc_keys::{FleetSecret, replace_private, save_private};
 use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::running_peer::uptime;
 
@@ -181,15 +182,26 @@ impl Network {
         })
     }
 
+    pub fn clean_invitation(ticket: &str) -> Result<Zeroizing<String>, String> {
+        let mut cleaned = Zeroizing::new(String::with_capacity(ticket.len().min(MAX_INVITATION)));
+        for ch in ticket.chars() {
+            if !ch.is_whitespace() {
+                if cleaned.len() + ch.len_utf8() > MAX_INVITATION {
+                    return Err(INVALID.into());
+                }
+                cleaned.push(ch);
+            }
+        }
+        Ok(cleaned)
+    }
+
     pub fn join(ticket: &str) -> Result<Joined, String> {
+        let ticket = Self::clean_invitation(ticket)?;
         if ticket.len() == 64 && ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("a network ID is not an invitation; ask a member for an invitation".into());
         }
-        if ticket.len() > MAX_INVITATION {
-            return Err(INVALID.into());
-        }
-        let invitation = Invitation::decode_string(ticket).map_err(|_| INVALID)?;
-        if invitation.encode_string() != ticket {
+        let invitation = Invitation::decode_string(&ticket).map_err(|_| INVALID)?;
+        if invitation.encode_string() != *ticket {
             return Err(INVALID.into());
         }
         let Contents {
@@ -511,5 +523,80 @@ mod tests {
         assert_eq!(all.len(), 16);
         assert_eq!(all[0], *at(&a, 2).endpoint_addr());
         assert_eq!(all[15], *many[13].endpoint_addr());
+    }
+
+    fn wrap_invitation(ticket: &str) -> String {
+        let mut wrapped = String::from("  \r\n");
+        for (index, chunk) in ticket.as_bytes().chunks(37).enumerate() {
+            let piece = std::str::from_utf8(chunk).unwrap();
+            match index % 4 {
+                0 => wrapped.push_str(&format!("{piece}\n")),
+                1 => wrapped.push_str(&format!("  {piece}\r\n")),
+                2 => wrapped.push_str(&format!("\t{piece} \r\n\n")),
+                _ => wrapped.push_str(&format!("{piece}   \n")),
+            }
+        }
+        wrapped.push_str("\t ");
+        wrapped
+    }
+
+    #[test]
+    fn wrapped_network_and_fleet_invitations_ignore_whitespace_and_reject_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Network::new(Some("Nordic news".into()))
+            .unwrap()
+            .initialise(dir.path())
+            .unwrap();
+        let peer_key = owc_keys::load(dir.path()).unwrap();
+        let network_ticket = Invitation::sign(
+            Network {
+                test_settings: Default::default(),
+                topic: saved.network.topic,
+                name: saved.network.name.clone(),
+                bootstrap: Some(at(&EndpointTicket::new(peer_key.public().into()), 1)),
+                contacts: vec![id_only()],
+            },
+            None,
+            &peer_key,
+        );
+        let wrapped_network = wrap_invitation(&network_ticket);
+        let joined_network = Network::join(&wrapped_network).unwrap();
+        assert_eq!(joined_network.network.id(), saved.network.id());
+        assert_eq!(joined_network.network.name.as_deref(), Some("Nordic news"));
+        assert!(joined_network.fleet.is_none());
+
+        let fleet_ticket =
+            Network::fleet_invitation(dir.path(), &saved, &peer_key, &wrapped_network).unwrap();
+        let wrapped_fleet = wrap_invitation(&fleet_ticket);
+        let joined_fleet = Network::join(&wrapped_fleet).unwrap();
+        assert_eq!(joined_fleet.network.id(), saved.network.id());
+        assert_eq!(joined_fleet.fleet.unwrap().key.public(), saved.fleet_id);
+
+        let wrapped_network_id = wrap_invitation(&saved.network.id());
+        let id_error = Network::join(&wrapped_network_id).err().unwrap();
+        assert!(
+            id_error.contains("network ID is not an invitation"),
+            "{id_error}"
+        );
+
+        let mut tampered = network_ticket.as_bytes().to_owned();
+        let pos = tampered.len() / 2;
+        tampered[pos] = if tampered[pos] == b'a' { b'b' } else { b'a' };
+        let tampered_wrapped = wrap_invitation(std::str::from_utf8(&tampered).unwrap());
+        let truncated_wrapped = wrap_invitation(&network_ticket[..network_ticket.len() - 5]);
+        let extra_char_wrapped = format!("{}x", wrap_invitation(&network_ticket));
+        for bad in [
+            tampered_wrapped.as_str(),
+            truncated_wrapped.as_str(),
+            extra_char_wrapped.as_str(),
+            "   \r\n\t  ",
+            "",
+        ] {
+            assert_eq!(
+                Network::join(bad).err().as_deref(),
+                Some(INVALID),
+                "{bad:?}"
+            );
+        }
     }
 }

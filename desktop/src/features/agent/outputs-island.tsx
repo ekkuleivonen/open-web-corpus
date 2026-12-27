@@ -392,7 +392,11 @@ export function OutputsIsland({
       }
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (
+        event.key === "Escape" &&
+        !document.querySelector("[data-locked-page]") &&
+        !compactRef.current?.closest('[hidden], [inert], [aria-hidden="true"]')
+      ) {
         setCompactOpen(false);
       }
     }

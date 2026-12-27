@@ -75,13 +75,20 @@ pub const MANUAL: &str = "Cannot safely check this installation. On the remote c
 pub fn with_installer(script: &str) -> String {
     let installer = include_str!("../../../site/public/headless-install.sh");
     format!(
-        r#"install_release() {{
+        r#"owc_installer() {{
+    sh -c {} headless-install "$@"
+}}
+install_release() {{
     unset OWC_BASE_URL OWC_ARCH OWC_OS
-    OWC_NO_BROWSER=1 OWC_INSTALL_DIR="$tmpbin" OWC_VERSION={} sh -c {}
+    OWC_NO_BROWSER=1 OWC_NO_PATH=1 OWC_INSTALL_DIR="$tmpbin" OWC_VERSION={} owc_installer
+}}
+configure_path() {{
+    unset OWC_OS
+    OWC_INSTALL_DIR="$bin" owc_installer --path-only
 }}
 {}"#,
-        env!("CARGO_PKG_VERSION"),
         quote(installer),
+        env!("CARGO_PKG_VERSION"),
         script
     )
 }
@@ -109,6 +116,7 @@ pub struct Remote {
     pub child: Child,
     output: BufReader<Take<ChildStdout>>,
     errors: Option<JoinHandle<Vec<u8>>>,
+    notice: Option<String>,
 }
 
 impl Remote {
@@ -135,7 +143,7 @@ impl Remote {
         Ok(Some(remote))
     }
 
-    pub async fn join(mut self, invitation: &str) -> Result<Peer, String> {
+    pub async fn join(mut self, invitation: &str) -> Result<(Peer, Option<String>), String> {
         self.proceed().await?;
         if self.line().await? != "ready" {
             return Err(INVALID.into());
@@ -149,7 +157,11 @@ impl Remote {
             .map_err(|_| LOST)?;
         let peer = self.peer().await?.ok_or(LOST)?;
         self.finish().await?;
-        Ok(peer)
+        Ok((peer, self.notice.take()))
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn spawn(mut command: Command, script: String) -> Result<Self, String> {
@@ -174,6 +186,7 @@ impl Remote {
             child,
             output,
             errors: Some(errors),
+            notice: None,
         })
     }
 
@@ -190,7 +203,12 @@ impl Remote {
 
     pub async fn finish(&mut self) -> Result<(), String> {
         let message = match self.child.wait().await.map_err(|_| self.lost)?.code() {
-            Some(0) => return Ok(()),
+            Some(0) => {
+                let errors = self.said().await;
+                self.notice =
+                    crate::service::extract_service_notice(&String::from_utf8_lossy(&errors));
+                return Ok(());
+            }
             Some(20) => "Use Linux with glibc on x86-64 or ARM64.",
             Some(21) => "Check Linux utilities, including flock, curl or wget, tar and sha256sum.",
             Some(22) => "Check write permissions for the installation and data folders.",
@@ -204,9 +222,15 @@ impl Remote {
             Some(28) => {
                 "Could not install the browser for this release. Check that the computer can reach GitHub and has about 500 MB free."
             }
+            Some(29) => {
+                "Installed owc into ~/.local/bin, but could not add it to PATH in the shell startup file. Check permissions on the remote computer’s shell startup file."
+            }
             Some(30) => MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",
             Some(32) => "Could not replace owc. Check the installation and the stopped peer.",
+            Some(33) => {
+                "This owc belongs to the Open Web Corpus desktop app. Update the desktop app on that computer so both stay in sync."
+            }
             Some(27) => {
                 let errors = self.said().await;
                 let reason = String::from_utf8_lossy(&errors);

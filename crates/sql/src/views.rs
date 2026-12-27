@@ -26,7 +26,7 @@ const VALIDATION_MEMORY_BYTES: usize = 64 << 20;
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FleetView {
+pub struct View {
     pub name: String,
     pub sql: String,
     pub description: String,
@@ -74,7 +74,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_fields(view: &FleetView) -> Result<(), String> {
+pub fn validate_fields(view: &View) -> Result<(), String> {
     validate_name(&view.name)?;
     if view.sql.trim().is_empty() {
         return Err("view SQL must not be empty".to_owned());
@@ -293,9 +293,9 @@ fn find_cycle(start: &str, uses: &BTreeMap<&str, Vec<String>>) -> Option<Vec<Str
     None
 }
 
-pub(crate) async fn register_fleet_views(
+pub(crate) async fn register_views(
     context: &SessionContext,
-    views: &[FleetView],
+    views: &[View],
     query_sql: Option<&str>,
 ) -> Result<Vec<ResolvedView>, String> {
     let schema = Arc::new(MemorySchemaProvider::new());
@@ -305,7 +305,7 @@ pub(crate) async fn register_fleet_views(
         .register_schema(VIEW_SCHEMA, schema)
         .map_err(|error| error.to_string())?;
 
-    let mut all_by_name: BTreeMap<&str, &FleetView> = BTreeMap::new();
+    let mut all_by_name: BTreeMap<&str, &View> = BTreeMap::new();
     for view in views {
         all_by_name.insert(view.name.as_str(), view);
     }
@@ -341,7 +341,7 @@ pub(crate) async fn register_fleet_views(
         _ => all_by_name.keys().copied().collect(),
     };
 
-    let by_name: BTreeMap<&str, &FleetView> = all_by_name
+    let by_name: BTreeMap<&str, &View> = all_by_name
         .into_iter()
         .filter(|(name, _)| selected.contains(name))
         .collect();
@@ -547,7 +547,7 @@ fn validation_limits() -> crate::QueryLimits {
     }
 }
 
-pub async fn resolve_views(views: &[FleetView]) -> Result<Vec<ResolvedView>, String> {
+pub async fn resolve_views(views: &[View]) -> Result<Vec<ResolvedView>, String> {
     let limits = validation_limits();
     let ctx = crate::session(limits)?;
     let (_, resolved) = tokio::time::timeout(
@@ -559,10 +559,7 @@ pub async fn resolve_views(views: &[FleetView]) -> Result<Vec<ResolvedView>, Str
     Ok(resolved)
 }
 
-pub async fn validate_save(
-    existing: &[FleetView],
-    candidate: &FleetView,
-) -> Result<ResolvedView, String> {
+pub async fn validate_save(existing: &[View], candidate: &View) -> Result<ResolvedView, String> {
     validate_fields(candidate)?;
     let uses = parse_view_uses(&candidate.sql)?;
     if uses.iter().any(|dep| dep == &candidate.name) {
@@ -579,7 +576,7 @@ pub async fn validate_save(
         .map(|view| view.name)
         .collect();
 
-    let mut hypothetical: Vec<FleetView> = existing
+    let mut hypothetical: Vec<View> = existing
         .iter()
         .filter(|view| view.name != candidate.name)
         .cloned()
@@ -624,11 +621,7 @@ pub async fn validate_save(
     Ok(resolved_candidate)
 }
 
-pub fn plan_delete(
-    existing: &[FleetView],
-    name: &str,
-    cascade: bool,
-) -> Result<Vec<String>, String> {
+pub fn plan_delete(existing: &[View], name: &str, cascade: bool) -> Result<Vec<String>, String> {
     if !existing.iter().any(|view| view.name == name) {
         return Err(format!("view {VIEW_SCHEMA}.{name} does not exist"));
     }
@@ -676,8 +669,8 @@ mod tests {
     use owc_store::Readers;
     use tokio::time::Instant;
 
-    fn view(name: &str, sql: &str) -> FleetView {
-        FleetView {
+    fn view(name: &str, sql: &str) -> View {
+        View {
             name: name.to_owned(),
             sql: sql.to_owned(),
             description: String::new(),
@@ -687,7 +680,7 @@ mod tests {
 
     async fn run_empty(
         sql: &str,
-        views: &[FleetView],
+        views: &[View],
     ) -> Result<(Vec<String>, Vec<Vec<Value>>), String> {
         let limits = QueryLimits::of_this_machine().unwrap();
         let readers = Arc::new(Readers::new());
@@ -955,7 +948,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn site_targets_narrows_through_fleet_views_and_view_on_view() {
+    async fn site_targets_narrows_through_views_and_view_on_view() {
         let limits = QueryLimits::of_this_machine().unwrap();
         let views = vec![
             view("page_base", "SELECT url, host, site, capture_id FROM pages"),
@@ -1155,7 +1148,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_view_queries_skip_planning_fleet_views_and_metadata_queries_register_all() {
+    async fn non_view_queries_skip_planning_views_and_metadata_queries_register_all() {
         let views = vec![
             view("base_a", "SELECT url, site FROM captures"),
             view("derived_b", "SELECT site FROM views.base_a"),

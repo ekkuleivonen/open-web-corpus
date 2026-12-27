@@ -12,6 +12,8 @@ export type PeerReport = {
   fleet_id: string;
   published: number;
   software_version?: string | null;
+  renders_pages?: boolean;
+  lock_reason?: LockReason | null;
   connection: "direct" | "mixed" | "relayed" | null;
   contribution: Contribution;
   usage: {
@@ -28,6 +30,20 @@ export type NetworkView = {
   reports: PeerReport[];
 };
 
+export type LockReason =
+  | "noInternet"
+  | "sandboxBlocked"
+  | "wrongClock"
+  | "removedFromNetwork"
+  | "browserBroken";
+
+export type PeerLock = {
+  reason: LockReason;
+  title: string;
+  advice: string;
+  detail?: string | null;
+};
+
 export type BrowserCheck = {
   clockProblem?: string | null;
   version: string;
@@ -37,13 +53,13 @@ export type BrowserCheck = {
   checkedAt: number | null;
   sandboxBlocked: boolean;
   allowNoSandbox: boolean;
+  lock?: PeerLock | null;
 };
 
 export type MoveStatus = {
   imported: number;
   total: number;
   bytesRemaining: number;
-  skippedViews: string[];
   error: string | null;
 };
 
@@ -65,6 +81,7 @@ export type PeerStatus = {
   boardPeers: number;
   waiting: string | null;
   browser: BrowserCheck | null;
+  lock?: PeerLock | null;
   fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
   solo?: boolean;
@@ -113,7 +130,6 @@ export type ViewInfo = {
   sql: string;
   description: string;
   updated_at: number;
-  author: string;
   columns: ViewColumn[];
   uses: string[];
   used_by: string[];
