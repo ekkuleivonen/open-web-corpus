@@ -1050,19 +1050,25 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unused_refusal_does_not_erase_shorter_retry_after() {
         let pace = FrontierPace::new(1000.try_into().unwrap());
-        pace.restore(0, 0, 1_000_000, &[]);
+        pace.restore(0, 0, 500_000, &[]);
+        assert!((pace.rate() - 2.0).abs() < 0.01);
+        let older_first = pace.start(false).await;
+        let older_second = pace.start(false).await;
+        older_first.finish(PEER_A, Outcome::Overloaded(None));
         assert!((pace.rate() - 1.0).abs() < 0.01);
-        let older = pace.start(false).await;
         advance(Duration::from_secs(1)).await;
         let refused = pace.start(false).await;
-        older.finish(
-            PEER_A,
+        older_second.finish(
+            PEER_B,
             Outcome::Overloaded(Some(Duration::from_millis(500))),
         );
         refused.unused();
         assert!(pace.try_start(false).is_none());
         let wait = pace.next_wait().unwrap();
-        assert!(wait >= Duration::from_millis(450), "{wait:?}");
+        assert!(
+            (Duration::from_millis(450)..=Duration::from_millis(550)).contains(&wait),
+            "{wait:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

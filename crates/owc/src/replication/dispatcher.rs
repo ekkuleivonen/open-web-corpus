@@ -1046,6 +1046,7 @@ impl Replication {
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut backoff = INITIAL_BACKOFF;
         let mut cached_hint: Option<(owc_fetcher::RenderHint, u64)> = None;
+        let mut approval: Option<bool> = None;
         loop {
             board.borrow_and_update();
             let slot_freed = self.fetching.notified();
@@ -1163,13 +1164,22 @@ impl Replication {
                     let revision = cache.generation();
                     let hint = match cached_hint {
                         Some((prev, prev_rev)) if prev_rev == revision => prev,
-                        Some((prev @ owc_fetcher::RenderHint::SkipIfUsual { .. }, _)) => {
-                            let next = cache.refresh_hint(&send_job.address, prev);
-                            cached_hint = Some((next, revision));
-                            next
-                        }
                         _ => {
-                            let next = cache.hint(&send_job.address);
+                            let next = if let Some(canary) = approval {
+                                cache.refresh_hint(
+                                    &send_job.address,
+                                    owc_fetcher::RenderHint::SkipIfUsual {
+                                        typical_bytes: 0,
+                                        canary,
+                                    },
+                                )
+                            } else {
+                                let drawn = cache.hint(&send_job.address);
+                                if let owc_fetcher::RenderHint::SkipIfUsual { canary, .. } = drawn {
+                                    approval = Some(canary);
+                                }
+                                drawn
+                            };
                             cached_hint = Some((next, revision));
                             next
                         }
