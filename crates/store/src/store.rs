@@ -18,7 +18,7 @@ use crate::SignedCapture;
 use crate::archive::{Bodies, Records};
 use crate::chunk::{Checkpoint, ChunkName, IndexChunk, hex, index_chunks_in, open_path};
 use crate::disk::{make_dirs, sync_dir};
-use crate::fingerprint::{Builder, Evidence};
+use crate::fingerprint::{Evidence, Fingerprint};
 use crate::record::{CaptureRecord, sha256};
 use crate::segment::Segment;
 
@@ -1142,7 +1142,7 @@ impl Store {
         }
         if let Some(state) = self.segments.get(segment) {
             if parsed(segment) && state.next > 1 && state.inputs.is_none() {
-                let mut inputs = Builder::default();
+                let mut inputs = Fingerprint::default();
                 self.each_record(segment, |row| {
                     inputs.record(segment, &row.record, row.capture_id);
                     Ok(())
@@ -1377,7 +1377,7 @@ impl Store {
         if parsed(segment) {
             let mut inputs = match &state.inputs {
                 Some(previous) if previous.count == state.next - 1 => previous.resume()?,
-                None if state.next == 1 => Builder::default(),
+                None if state.next == 1 => Fingerprint::default(),
                 _ => return Err(corrupt("wrong committed capture count".into())),
             };
             inputs.record(segment, &signed.record, meta.capture_id);

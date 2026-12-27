@@ -3491,7 +3491,6 @@ dependencies = [
  "owc-ranking",
  "parquet",
  "serde",
- "set-reconciliation",
  "sha2",
  "tantivy",
  "unicode-normalization",
@@ -3975,15 +3974,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rapidhash"
-version = "4.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
-dependencies = [
- "rustversion",
 ]
 
 [[package]]
@@ -4593,15 +4583,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "set-reconciliation"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a249612ca9db338bd5b5c9b89aa9d136631bc8d6ec613cbe2084d9748af3ac"
-dependencies = [
- "rapidhash",
 ]
 
 [[package]]
