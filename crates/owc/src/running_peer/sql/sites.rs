@@ -742,6 +742,16 @@ impl RunningPeer {
                 );
             }
         }
+        let higher_unanswered = |site: &str, id: EndpointId, unavailable: &BTreeSet<EndpointId>| {
+            let planned = board.indexes(site);
+            let Some(rank) = planned.iter().position(|&other| other == id) else {
+                return true;
+            };
+            let (_, unanswered) = board.try_now(Job::Index, site, Purpose::Handover);
+            planned[..rank]
+                .iter()
+                .any(|other| unanswered.contains(other) || unavailable.contains(other))
+        };
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
         let names: Vec<_> = remaining.keys().cloned().collect();
         let mut others = board.displaced();
@@ -749,6 +759,12 @@ impl RunningPeer {
         let (others, has, copies) = self.ask_displaced(others, names).await;
         report.moving |= has || remaining.keys().any(|site| board.moving(site));
         for (id, sites) in choose_readers(&board.question(&others), &copies) {
+            if sites
+                .iter()
+                .any(|site| higher_unanswered(site, id, &report.unavailable))
+            {
+                report.moving = true;
+            }
             remaining.retain(|site, _| !sites.contains(site));
             assigned.insert(id, sites);
         }
@@ -765,7 +781,7 @@ impl RunningPeer {
                     true
                 } else {
                     if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
-                        if !board.indexes(site).contains(&id) {
+                        if higher_unanswered(site, id, &report.unavailable) {
                             report.moving = true;
                         }
                         assigned.entry(id).or_default().insert(site.clone());
@@ -800,7 +816,7 @@ impl RunningPeer {
                         "unassigned site in availability reply"
                     );
                     remaining.remove(&site);
-                    if !board.indexes(&site).contains(&id) {
+                    if higher_unanswered(&site, id, &report.unavailable) {
                         report.moving = true;
                     }
                     assigned.entry(id).or_default().insert(site);

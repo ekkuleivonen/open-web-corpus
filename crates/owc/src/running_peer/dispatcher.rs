@@ -759,9 +759,12 @@ impl RunningPeer {
         let mut board = self.keep.board_view();
         let lending = Lending::default();
         let starting = matches!(progress, Progress::Observer(Some(_)));
+        let mut check_earlier =
+            starting && self.keep.dispatchers(&name).contains(&self.endpoint.id());
         let bytes = state.footprint()?.0;
+        let run_earlier = check_earlier;
         let earlier = async {
-            if starting {
+            if run_earlier {
                 let peers = self.keep.earlier_dispatchers(&name, self.endpoint.id());
                 if self
                     .earlier_dispatcher_available(&name, bytes, peers)
@@ -872,10 +875,15 @@ impl RunningPeer {
                                 if confirmed
                                     || full
                                     || paused.is_some()
-                                    || !ranks.contains(&self.endpoint.id())
+                                    || !self
+                                        .keep
+                                        .all_dispatchers(&name)
+                                        .contains(&self.endpoint.id())
                                 {
                                     return Ok(None);
                                 }
+                                pending.clear();
+                                registration.release_in_flight()?;
                                 lending.resume();
                                 break;
                             }
@@ -930,7 +938,8 @@ impl RunningPeer {
             } else {
                 let page = tokio::select! {
                     biased;
-                    _ = &mut earlier, if !lending.stopped() => {
+                    _ = &mut earlier, if check_earlier && !lending.stopped() => {
+                        check_earlier = false;
                         lending.stop();
                         continue;
                     }

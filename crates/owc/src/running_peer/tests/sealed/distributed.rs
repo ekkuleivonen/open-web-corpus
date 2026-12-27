@@ -1617,8 +1617,15 @@ async fn a_clock_lock_keeps_the_index_and_a_changed_board_warns_without_losing_t
 async fn one_silent_archiver_cannot_hide_a_later_segment_but_two_can() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    post_to(&peers[0], &peers[1])?;
+    post_to(&peers[1], &peers[0])?;
+    let first = peers[0].service.keep.indexers("example.com")[0];
+    peers.sort_by_key(|p| p.id() != first);
+    let [a, b] = peers;
     let store = attach(&a)?;
     add_capture(&store, 1)?;
     build(&a, &store, RowsPolicy::default()).await?;

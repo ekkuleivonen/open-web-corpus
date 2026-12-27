@@ -166,6 +166,8 @@ pub(super) struct Crawl {
     pub crawl: SavedCrawl,
     pub checkpoint: Checkpoint,
     pub end: Option<EndNote>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    seen: BTreeMap<EndpointId, u64>,
 }
 
 impl RunningPeer {
@@ -177,31 +179,68 @@ impl RunningPeer {
             crawl,
             checkpoint: Default::default(),
             end: None,
+            seen: BTreeMap::new(),
         }
     }
 }
 
 impl Crawl {
     fn message(&self, network: [u8; 32]) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&(
-            "owc:dispatch:1",
-            network,
-            self.author,
-            &self.crawl,
-            self.revision,
-            &self.checkpoint,
-            &self.end,
-        ))?)
+        if self.seen.is_empty() {
+            Ok(serde_json::to_vec(&(
+                "owc:dispatch:1",
+                network,
+                self.author,
+                &self.crawl,
+                self.revision,
+                &self.checkpoint,
+                &self.end,
+            ))?)
+        } else {
+            Ok(serde_json::to_vec(&(
+                "owc:dispatch:1",
+                network,
+                self.author,
+                &self.crawl,
+                self.revision,
+                &self.checkpoint,
+                &self.end,
+                &self.seen,
+            ))?)
+        }
     }
 
     fn priority(&self, ranks: &[EndpointId]) -> (bool, u64) {
         (ranks.contains(&self.author), self.revision)
     }
 
+    fn continues(&self, old: &Self) -> bool {
+        self.crawl == old.crawl
+            && self.revision > old.revision
+            && self
+                .seen
+                .get(&old.author)
+                .is_some_and(|&revision| revision >= old.revision)
+    }
+
     fn supersedes(&self, old: &Self, ranks: &[EndpointId]) -> bool {
+        if self.crawl != old.crawl {
+            return false;
+        }
+        if self.continues(old) {
+            return old.end.is_none();
+        }
+        if old.continues(self) {
+            return false;
+        }
         let next = self.priority(ranks);
         let previous = old.priority(ranks);
-        self.crawl == old.crawl && next > previous && (old.end.is_none() || next.0 != previous.0)
+        next > previous && (old.end.is_none() || next.0 != previous.0)
+    }
+
+    fn wins_over(&self, other: &Self, ranks: &[EndpointId]) -> bool {
+        self.supersedes(other, ranks)
+            || (!other.supersedes(self, ranks) && self.priority(ranks) > other.priority(ranks))
     }
 
     fn validate(&self) -> Result<String> {
@@ -209,6 +248,13 @@ impl Crawl {
         ensure!(!self.crawl.name.contains('/') && self.crawl.limit <= owc_crawl::CEILING);
         owc_crawl::Pattern::parse(&self.crawl.pattern)?;
         ensure!(self.checkpoint.matched <= self.crawl.limit);
+        ensure!(
+            self.seen.len() <= super::reports::LIMIT
+                && self
+                    .seen
+                    .values()
+                    .all(|&revision| revision > 0 && revision < self.revision)
+        );
         if let Some(end) = &self.end {
             ensure!(
                 end.site == site
@@ -325,6 +371,7 @@ impl RunningPeer {
                     && priority_ranks.contains(&author)
                     && let Ok(Some((higher, file))) = self.read_snapshot(id, &site, name).await
                     && priority_ranks.contains(&higher.author)
+                    && !state.continues(&higher)
                 {
                     drop(staged);
                     self.install_dispatch(higher, file, &all, priority_ranks, handback)
@@ -352,7 +399,13 @@ impl RunningPeer {
             if old == state {
                 return Ok(Reply::Saved);
             }
-            if (handback && state.author != old.author) || !state.supersedes(&old, priority_ranks) {
+            let relay_of_other_planned =
+                handback && state.author != old.author && priority_ranks.contains(&state.author);
+            if relay_of_other_planned
+                || (!state.continues(&old)
+                    && ((handback && state.author != old.author)
+                        || !state.supersedes(&old, priority_ranks)))
+            {
                 return Ok(Reply::Stale);
             }
         }
@@ -433,6 +486,10 @@ impl RunningPeer {
             );
         }
         let mut next = state.clone();
+        if state.revision > 0 && state.author != self.endpoint.id() {
+            let entry = next.seen.entry(state.author).or_default();
+            *entry = (*entry).max(state.revision);
+        }
         next.revision = state
             .revision
             .checked_add(1)
@@ -455,15 +512,26 @@ impl RunningPeer {
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
         let board = self.keep.board();
+        let planned = board.dispatchers(&site);
+        let (_, unanswered) = board.try_now_all(Job::Dispatch, &site, Purpose::Handover);
         let [_, earlier] = board.full_repair_order(Job::Dispatch, &site, self.endpoint.id());
+        let (ask, quiet): (Vec<_>, Vec<_>) =
+            earlier.into_iter().partition(|id| !unanswered.contains(id));
         let mut confirmed = false;
-        for id in earlier {
+        for id in if ask.is_empty() { quiet } else { ask } {
             match self.pass_dispatch(&site, &file, id).await {
                 Ok(Reply::Saved) => {
                     confirmed = true;
                     break;
                 }
-                Ok(Reply::Stale) => confirmed = true,
+                Ok(Reply::Stale) => {
+                    if let Ok(Some((remote, _))) =
+                        self.fetch_dispatch(id, &site, &saved.crawl.name).await
+                        && (remote == saved || remote.supersedes(&saved, &planned))
+                    {
+                        confirmed = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -476,36 +544,43 @@ impl RunningPeer {
         name: &str,
         accepts: impl Fn(&Crawl) -> bool,
     ) -> Result<Option<(Crawl, Activity)>> {
-        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
-        let planned = self.keep.dispatchers(site);
+        let board = self.keep.board();
+        let ranks = board.all_dispatchers(site);
+        let planned = board.dispatchers(site);
+        let (ask, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Read);
         let mut newest: Option<(Crawl, Activity)> = None;
         let mut missing = 0;
-        for id in order {
-            let (state, activity) = match self.fetch_dispatch(id, site, name).await {
-                Ok(Some(pair)) if accepts(&pair.0) => pair,
-                Ok(None) => {
-                    missing += 1;
-                    continue;
-                }
-                _ => continue,
-            };
-            if state.end.is_some() || matches!(activity, Activity::Collecting) {
-                newest = Some((state, activity));
+        for group in [ask, unanswered] {
+            if newest.is_some() || missing > 0 || group.is_empty() {
                 break;
             }
-            if newest.as_ref().is_none_or(|(old, previous)| {
-                state.priority(&planned) > old.priority(&planned)
-                    || (state == *old && activity.priority() > previous.priority())
-            }) {
-                newest = Some((state, activity));
+            for id in group {
+                let (state, activity) = match self.fetch_dispatch(id, site, name).await {
+                    Ok(Some(pair)) if accepts(&pair.0) => pair,
+                    Ok(None) => {
+                        missing += 1;
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if state.end.is_some() || matches!(activity, Activity::Collecting) {
+                    newest = Some((state, activity));
+                    break;
+                }
+                if newest.as_ref().is_none_or(|(old, previous)| {
+                    state.wins_over(old, &planned)
+                        || (state == *old && activity.priority() > previous.priority())
+                }) {
+                    newest = Some((state, activity));
+                }
             }
         }
-        let board = self.keep.board();
+        let current = self.keep.board();
         let everyone =
-            missing > 0 && missing == ranks.len() && board.all_dispatchers(site) == ranks;
+            missing > 0 && missing == ranks.len() && current.all_dispatchers(site) == ranks;
         let gone = self
             .crawls
-            .missing_for_a_minute(site, name, everyone.then_some(board));
+            .missing_for_a_minute(site, name, everyone.then_some(current));
         ensure!(newest.is_some() || gone, owc_crawl::Waiting::Dispatcher);
         Ok(newest)
     }
@@ -529,42 +604,61 @@ impl RunningPeer {
         self.read_progress(id, site, name).await
     }
 
+    #[cfg(test)]
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        use futures::{StreamExt, stream};
-        let (_, order) = self.keep.dispatch_order(site, self.endpoint.id());
-        let planned = self.keep.dispatchers(site);
-        let mut replies = stream::iter(order)
-            .map(|id| async move {
-                match self.fetch_dispatch(id, site, name).await {
+        self.dispatch_status_skipping(site, name, &BTreeSet::new())
+            .await
+    }
+
+    async fn dispatch_status_skipping(
+        &self,
+        site: &str,
+        name: &str,
+        skip: &BTreeSet<EndpointId>,
+    ) -> Result<Option<Crawl>> {
+        let board = self.keep.board();
+        let planned = board.dispatchers(site);
+        let (ask, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Read);
+        let mut found: Option<Crawl> = None;
+        let mut answered = 0;
+        for group in [ask, unanswered] {
+            if answered > 0 || group.is_empty() {
+                break;
+            }
+            for id in group {
+                if skip.contains(&id) {
+                    continue;
+                }
+                let reply = match self.fetch_dispatch(id, site, name).await {
                     Err(error)
                         if error.is::<super::protocol::NoAnswer>()
                             || error.is::<DamagedCheckpoint>() =>
                     {
-                        Err(error)
+                        continue;
                     }
                     Err(_) => self.fetch_dispatch(id, site, name).await,
                     reply => reply,
-                }
-            })
-            .buffer_unordered(super::routes::CONTACTS);
-        let mut found: Option<Crawl> = None;
-        let mut answered = 0;
-        while let Some(reply) = replies.next().await {
-            let Ok(reply) = reply else { continue };
-            answered += 1;
-            if let Some((state, _)) = reply {
-                if let Some(old) = &found {
-                    ensure!(
-                        old.crawl == state.crawl
-                            && (old.priority(&planned) != state.priority(&planned)
-                                || old == &state),
-                        "conflicting dispatcher checkpoints"
-                    );
-                    if old.priority(&planned) >= state.priority(&planned) {
-                        continue;
+                };
+                let Ok(reply) = reply else {
+                    continue;
+                };
+                answered += 1;
+                if let Some((state, _)) = reply {
+                    if let Some(old) = &found {
+                        ensure!(
+                            old.crawl == state.crawl
+                                && (old == &state
+                                    || old.supersedes(&state, &planned)
+                                    || state.supersedes(old, &planned)
+                                    || old.priority(&planned) != state.priority(&planned)),
+                            "conflicting dispatcher checkpoints"
+                        );
+                        if !state.wins_over(old, &planned) {
+                            continue;
+                        }
                     }
+                    found = Some(state);
                 }
-                found = Some(state);
             }
         }
         #[cfg(test)]
@@ -584,8 +678,15 @@ impl RunningPeer {
             .await
             .map_or(1, |info| info.len());
         let (ranks, later) = self.dispatch_job(site, size).await?;
-        let planned = self.keep.dispatchers(site);
-        let earlier = self.keep.earlier_dispatchers(site, self.endpoint.id());
+        let board = self.keep.board();
+        let planned = board.dispatchers(site);
+        let own = self.endpoint.id();
+        let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
+        let earlier = if planned.contains(&own) {
+            self.keep.earlier_dispatchers(site, own)
+        } else {
+            Vec::new()
+        };
         let running = if earlier.is_empty() {
             let Some(running) = self.claim(site, name) else {
                 return Ok(None);
@@ -599,26 +700,39 @@ impl RunningPeer {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        let active = futures::future::join_all(
-            later
-                .into_iter()
-                .map(|id| self.dispatch_running(id, site, name)),
-        );
-        let (running_elsewhere, latest, available) = tokio::join!(
-            active,
-            self.dispatch_status(site, name),
-            self.earlier_dispatcher_available(site, size, earlier)
-        );
-        if running_elsewhere.contains(&true) {
-            return Ok(None);
+        let mut failed = BTreeSet::new();
+        for id in later {
+            if unanswered.contains(&id) {
+                continue;
+            }
+            match self
+                .dispatch_request(id, Message::Running(site.into(), name.into()))
+                .await
+            {
+                Ok(Reply::Busy) => return Ok(None),
+                Err(_) => {
+                    failed.insert(id);
+                }
+                _ => {}
+            }
         }
-        let Some(mut state) = latest? else {
+        let mut latest = self.dispatch_status_skipping(site, name, &failed).await?;
+        let available = self.earlier_dispatcher_available(site, size, earlier).await;
+        if let Some(id) = available
+            && let Ok(Some((higher, _))) = self.fetch_dispatch(id, site, name).await
+            && latest
+                .as_ref()
+                .is_none_or(|old| higher.wins_over(old, &planned))
+        {
+            latest = Some(higher);
+        }
+        let Some(mut state) = latest else {
             return Ok(None);
         };
         let Some(running) = running.or_else(|| self.claim(site, name)) else {
             return Ok(None);
         };
-        if state.end.is_none() && state.author != self.endpoint.id() {
+        if state.end.is_none() && state.author != own {
             let author_is_collecting = async {
                 !ranks.contains(&state.author)
                     && self.dispatch_running(state.author, site, name).await
@@ -695,8 +809,9 @@ impl RunningPeer {
                             true
                         }
                         Ok(Some((copy, _)))
-                            if copy.author != state.author
-                                || !state.supersedes(&copy, &planned) =>
+                            if !state.continues(&copy)
+                                && (copy.author != state.author
+                                    || !state.supersedes(&copy, &planned)) =>
                         {
                             false
                         }
@@ -724,43 +839,86 @@ impl RunningPeer {
                 return Ok(());
             }
         }
-        let chain = if planned.contains(&own) {
+        let all = board.all_dispatchers(site);
+        let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
+        let chain = if active.contains(&own) {
+            &active
+        } else {
+            &planned
+        };
+        let rank = chain.iter().position(|id| *id == own).unwrap();
+        let mut higher_has_it = rank == 0;
+        let [mut later, mut earlier] = board.full_repair_order(Job::Dispatch, site, own);
+        if rank + 1 >= chain.len() {
+            later.clear();
+        } else {
+            later.retain(|id| !unanswered.contains(id));
+        }
+        if higher_has_it {
+            earlier.clear();
+        } else {
+            earlier.retain(|id| !unanswered.contains(id));
+        }
+        let priority_ranks = if planned.contains(&own) {
             &planned
         } else {
             &active
         };
-        let rank = chain.iter().position(|id| *id == own).unwrap();
-        let mut higher_has_it = rank == 0;
-        for neighbours in board.active_repair_order(Job::Dispatch, site, own) {
+        for neighbours in [later, earlier] {
             for id in neighbours {
                 match self.dispatch_head(id, site, name).await {
                     Ok(Reply::DispatchHead(author, revision, hash))
-                        if (chain.contains(&author), revision) >= state.priority(chain) =>
+                        if (priority_ranks.contains(&author), revision)
+                            >= state.priority(priority_ranks) =>
                     {
                         if digest != hash {
                             ensure!(
-                                (chain.contains(&author), revision) > state.priority(chain),
+                                (priority_ranks.contains(&author), revision)
+                                    > state.priority(priority_ranks),
                                 "conflicting dispatcher checkpoints"
                             );
                             let (newer, staged) = self
                                 .read_snapshot(id, site, name)
                                 .await?
                                 .context("missing dispatcher copy")?;
-                            self.accept_dispatch(id, newer, staged).await?;
-                            higher_has_it |= chain[..rank].contains(&id);
-                            break;
+                            if matches!(
+                                self.accept_dispatch(id, newer, staged).await?,
+                                Reply::Saved
+                            ) {
+                                higher_has_it |= super::keep::downstream(&all, id, own);
+                                break;
+                            }
+                            let path = store::path(&self.dir, site, name);
+                            if !matches!(
+                                self.pass_dispatch(site, &path, id).await,
+                                Ok(Reply::Saved)
+                            ) {
+                                continue;
+                            }
                         }
                     }
                     Ok(Reply::Missing | Reply::DispatchHead(..)) => {
                         let path = store::path(&self.dir, site, name);
-                        if !matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)) {
-                            continue;
+                        match self.pass_dispatch(site, &path, id).await {
+                            Ok(Reply::Saved) => {}
+                            Ok(Reply::Stale) => {
+                                if let Ok(Some((newer, staged))) =
+                                    self.read_snapshot(id, site, name).await
+                                    && newer.continues(&state)
+                                {
+                                    self.accept_dispatch(id, newer, staged).await?;
+                                    higher_has_it |= super::keep::downstream(&all, id, own);
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => continue,
                         }
                     }
                     _ => continue,
                 }
-                higher_has_it |= chain[..rank].contains(&id);
-                if super::keep::downstream(chain, own, id)
+                higher_has_it |= super::keep::downstream(&all, id, own);
+                if super::keep::downstream(&all, own, id)
                     && self.keep.dispatchers(site) == planned
                     && let Some(confirmation) = self
                         .dispatch

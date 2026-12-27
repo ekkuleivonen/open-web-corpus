@@ -99,16 +99,6 @@ impl View {
         owc_ranking::repair_order(ranks, &own.to_string()).map(ids)
     }
 
-    pub(super) fn active_repair_order(
-        &self,
-        job: Job,
-        site: &str,
-        own: EndpointId,
-    ) -> [Vec<EndpointId>; 2] {
-        let ranks = active_order(&self.board, job, site.as_bytes(), Some(&own.to_string()));
-        owc_ranking::repair_order(ranks, &own.to_string()).map(ids)
-    }
-
     pub(super) fn read_indexers(&self, key: &[u8]) -> Vec<EndpointId> {
         ids(owc_ranking::read_order(&self.board, Job::Index, key))
     }
@@ -242,10 +232,7 @@ impl View {
     }
 
     pub(super) fn archives_for(&self, site: &str, own: EndpointId) -> bool {
-        holders(self, site).contains(&own)
-            || self.active_archivers(site, own).contains(&own)
-                && (!self.indexes(site).contains(&own)
-                    || self.no_planned_reachable(Job::Archive, site))
+        holders(self, site).contains(&own) || self.active_archivers(site, own).contains(&own)
     }
 }
 
@@ -762,35 +749,39 @@ impl Keep {
         failed: Option<EndpointId>,
     ) {
         let own = peer.endpoint.id();
-        let ranks = self.archivers(site);
+        let planned = self.archivers(site);
         let active = self.active_archivers(site, own);
-        let rest = if let Some(planned_rest) = after(&ranks, own) {
+        let all = self.all_archivers(site);
+        let in_active = active.contains(&own);
+        let rest = if planned.contains(&own) || in_active {
+            let chain = if in_active { &active } else { &planned };
             let next = match failed {
-                Some(id) => after(planned_rest, id).unwrap_or_default(),
-                None => planned_rest,
+                Some(id) => after(chain, id)
+                    .filter(|rest| !rest.is_empty())
+                    .or_else(|| {
+                        let start = after(&all, own).unwrap_or_default();
+                        after(start, id)
+                    })
+                    .unwrap_or_default(),
+                None => after(chain, own).unwrap_or_default(),
             };
-            if !next.is_empty() {
-                next.to_vec()
-            } else if change == Change::Live
-                && peer
+            if !planned.contains(&own)
+                && failed.is_none()
+                && !peer
                     .archive_writer()
-                    .is_ok_and(|w| w.with_store(|s| !s.following(site)))
-                && self
-                    .try_now(Job::Archive, site, Purpose::Handover)
-                    .0
-                    .iter()
-                    .all(|&id| id == own)
+                    .is_ok_and(|w| w.with_store(|s| s.transient(site)))
             {
-                let active_rest = after(&active, own).unwrap_or_default();
-                match failed {
-                    Some(id) if active_rest.contains(&id) => {
-                        after(active_rest, id).unwrap_or_default().to_vec()
+                let mut unconfirmed = self.unconfirmed.lock().unwrap();
+                let mut waiting = self.waiting.pending.lock().unwrap();
+                for &id in &planned {
+                    if only.is_none_or(|other| other == id) {
+                        unconfirmed.entry(id).or_default().insert(site.to_owned());
+                        waiting.entry(Some(id)).or_default().insert(site.to_owned());
                     }
-                    _ => active_rest.to_vec(),
                 }
-            } else {
-                Vec::new()
+                self.waiting.ready.notify_one();
             }
+            next.to_vec()
         } else {
             if peer
                 .archive_writer()
@@ -801,7 +792,7 @@ impl Keep {
             if failed.is_none() {
                 let mut unconfirmed = self.unconfirmed.lock().unwrap();
                 let mut waiting = self.waiting.pending.lock().unwrap();
-                for &id in &ranks {
+                for &id in &planned {
                     if only.is_none_or(|other| other == id) {
                         unconfirmed.entry(id).or_default().insert(site.to_owned());
                         waiting.entry(Some(id)).or_default().insert(site.to_owned());
@@ -809,16 +800,7 @@ impl Keep {
                 }
                 self.waiting.ready.notify_one();
             }
-            if !self.no_planned_reachable(Job::Archive, site) {
-                return;
-            }
-            let Some(active_rest) = after(&active, own) else {
-                return;
-            };
-            match failed {
-                Some(id) => after(active_rest, id).unwrap_or_default().to_vec(),
-                None => active_rest.to_vec(),
-            }
+            Vec::new()
         };
         let Some(&id) = rest.first() else { return };
         if only.is_some_and(|other| !rest.contains(&other)) {
@@ -1170,7 +1152,7 @@ impl Keep {
                         }
                         if !ranks.contains(&own)
                             && !s.transient(&name)
-                            && !board.no_planned_reachable(Job::Archive, &name)
+                            && !board.active_archivers(&name, own).contains(&own)
                         {
                             s.seal_open(&name)?;
                         }
@@ -1644,8 +1626,8 @@ impl Keep {
     ) -> Result<()> {
         let own = peer.endpoint.id();
         let writer = peer.archive_writer()?;
-        if !self.archivers(site).contains(&own)
-            && downstream(&self.indexers(site), own, holder)
+        if !self.archives_for(site, own)
+            && downstream(&self.active_indexers(site, own), own, holder)
             && !files.is_empty()
             && !writer.with_store(|s| s.damaged(site))
         {
@@ -1723,13 +1705,18 @@ impl Keep {
             let (writer, used) = (peer.archive_writer()?, peer.used.clone());
             let site = site.to_owned();
             let done = blocking(move || {
+                writer.readers().wait_until_free();
                 let mut done = None;
                 free_space(&writer, &used, || {
                     let view = view.borrow();
                     if asked.elapsed() >= ANSWER_LASTS || ranks(&view, &site) != before {
                         return Ok(None);
                     }
-                    let (freed, result) = attempt(&view)?;
+                    let (freed, result) = match attempt(&view) {
+                        Ok(done) => done,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                        Err(error) => return Err(error),
+                    };
                     done = Some(result);
                     Ok(Some(freed))
                 })?;
@@ -1865,9 +1852,9 @@ impl RunningPeer {
         let own = self.endpoint.id();
         let current = keep.archivers(&site);
         let archive_accept = |board: &View| {
-            holders(board, &site).contains(&own)
-                || (board.archives_for(&site, own)
-                    && downstream(&board.active_archivers(&site, own), writer, own))
+            board.archives_for(&site, own)
+                || (!board.indexes(&site).contains(&own)
+                    && downstream(&board.all_archivers(&site), writer, own))
         };
         if !index
             && (current.is_empty() || current.contains(&writer))
@@ -2329,6 +2316,8 @@ impl RunningPeer {
                     holders(&board, &name).contains(&own)
                 } else {
                     board.archives_for(&name, own)
+                        || (!board.indexes(&name).contains(&own)
+                            && downstream(&board.all_archivers(&name), writer, own))
                 };
                 ensure!(if indexing {
                     !archive && board.index_input(&name, writer, own)

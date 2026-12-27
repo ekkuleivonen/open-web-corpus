@@ -345,13 +345,12 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
     let planned_indexes = job_order(board, Job::Index, key);
     let (indexes, archives) = if planned_indexes.iter().any(|p| p.id == *own) {
         (planned_indexes, job_order(board, Job::Archive, key))
-    } else if planned_indexes.iter().all(|p| p.no_answer) {
-        (
-            active_order(board, Job::Index, key, Some(own)),
-            active_order(board, Job::Archive, key, Some(own)),
-        )
     } else {
-        return Vec::new();
+        let active_indexes = active_order(board, Job::Index, key, Some(own));
+        if !active_indexes.iter().any(|p| p.id == *own) {
+            return Vec::new();
+        }
+        (active_indexes, active_order(board, Job::Archive, key, None))
     };
     let Some(rank) = indexes.iter().position(|p| p.id == *own) else {
         return Vec::new();
@@ -467,7 +466,9 @@ fn for_question<I>(board: &Board<I>, job: Job, peers: &mut Vec<&Offer<I>>) {
         .iter()
         .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
     {
-        peers.retain(|p| p.holds(job) != Some(false) || job == Job::Index && p.displaced);
+        peers.retain(|p| {
+            p.holds(job) != Some(false) || job == Job::Index && (p.displaced || p.no_answer)
+        });
     }
 }
 
@@ -877,7 +878,10 @@ mod tests {
         expected.extend(archives[..3].iter().filter(|id| !indexes[..3].contains(id)));
         expected.push(indexes[1]);
         assert_eq!(sources, expected);
-        assert!(index_sources(on(&board), key, &indexes[3]).is_empty());
+        let stand_in = ids(index_sources(on(&board), key, &indexes[3]));
+        assert!(stand_in.contains(&indexes[0]));
+        assert!(stand_in.contains(&indexes[2]));
+        assert!(index_sources(on(&board), key, &indexes[4]).is_empty());
         let dispatchers = ranking_for(on(&board), Job::Dispatch, key);
         for peer in &mut board {
             peer.no_answer = peer.id == dispatchers[1];

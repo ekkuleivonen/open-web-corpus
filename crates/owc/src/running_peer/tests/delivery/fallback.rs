@@ -1,7 +1,9 @@
 use super::super::sealed::distributed::{collect, start};
 use super::*;
+use crate::running_peer::dispatch::{Checkpoint, Kept, Pending};
 use anyhow::Context;
 use owc_ranking::{Board, Job, Offer, job_order};
+use owc_store::{EndNote, SavedCrawl};
 use std::collections::BTreeSet;
 
 const SITE: &str = "resume.test";
@@ -585,20 +587,35 @@ async fn a_stand_in_dispatcher_resumes_when_handback_confirmation_fails() -> Res
     })
     .await??;
 
-    let top = LivePeer::start(&net, &lookup, &server, top_dir, top_key).await?;
+    let top = Peer::open(&net, &lookup, top_dir, top_key).await;
+    top.service.enable_crawling(Arc::new(server.fetcher()));
+    let _top_store = top.attach()?;
+    survivor.peer.service.traffic.lock().unwrap().clear();
     {
-        let gate = top.peer.service.reply_gate.lock().await;
-        let reached = top.peer.service.reached_gate.notified();
+        let gate = top.service.reply_gate.lock().await;
+        let reached = top.service.reached_gate.notified();
         tokio::pin!(reached);
-        share_all(&[&top.peer, &survivor.peer])?;
+        share_all(&[&top, &survivor.peer])?;
 
         tokio::select! {
             result = &mut crawl => panic!("early end before handback attempt {result:?}"),
-            _ = timeout(WAIT, &mut reached) => {}
+            ready = timeout(WAIT, &mut reached) => ready?,
         }
-        let _ = top.peer.router.shutdown().await;
+        assert!(
+            survivor
+                .peer
+                .service
+                .traffic
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, bytes)| *id == top.id() && *bytes > 0)
+        );
+        assert!(top.service.local_dispatch(SITE, &name).await?.is_none());
+        let _ = top.router.shutdown().await;
         drop(gate);
     }
+    assert!(top.service.local_dispatch(SITE, &name).await?.is_none());
     drop(top);
 
     let report = timeout(WAIT, crawl).await??;
@@ -612,13 +629,108 @@ async fn a_stand_in_dispatcher_resumes_when_handback_confirmation_fails() -> Res
         .context("missing crawl on resumed stand-in")?;
     assert_eq!(latest.author, survivor.id());
     assert!(latest.end.is_some());
+
+    let log = server.log().await;
+    assert_eq!(
+        log.iter()
+            .map(|r| r["target"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["/", "/next"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_planned_fallback_dispatcher_resumes_without_panicking_after_earlier_handback_fails()
+-> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_four_keys(SITE);
+    let mut nodes = Vec::new();
+    for key in keys {
+        nodes.push(LivePeer::start(&net, &lookup, &server, tempfile::tempdir()?, key).await?);
+    }
+    let refs: Vec<&Peer> = nodes.iter().map(|n| &n.peer).collect();
+    share_all(&refs)?;
+    let order = nodes[0].peer.service.keep.dispatchers(SITE);
+    let top_index = nodes.iter().position(|n| n.id() == order[0]).unwrap();
+    let top_node = nodes.remove(top_index);
+    let second_index = nodes.iter().position(|n| n.id() == order[1]).unwrap();
+    let second = nodes.remove(second_index);
+    let top_id = top_node.id();
+    let (top_dir, top_key) = top_node.stop().await;
+    let _rest = nodes;
+
+    let top = Peer::open(&net, &lookup, top_dir, top_key).await;
+    top.service.enable_crawling(Arc::new(server.fetcher()));
+    let _top_store = top.attach()?;
+    second
+        .peer
+        .service
+        .no_answer(top_id, second.peer.service.renewal_number(top_id));
+
+    let request = crawl_request(&server, 2)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let crawl = second.peer.service.register(&request, tx);
+    tokio::pin!(crawl);
+
+    let name = {
+        let gate = top.service.reply_gate.lock().await;
+        let reached = top.service.reached_gate.notified();
+        tokio::pin!(reached);
+
+        let name = loop {
+            tokio::select! {
+                result = &mut crawl => panic!("early end {result:?}"),
+                Some(update) = rx.recv() => {
+                    if let owc_crawl::Update::Saved { name, .. } = update {
+                        break name.strip_prefix(&format!("{SITE}/")).unwrap().to_owned();
+                    }
+                }
+            }
+        };
+
+        tokio::select! {
+            result = &mut crawl => panic!("early end before handback {result:?}"),
+            ready = timeout(WAIT, &mut reached) => ready?,
+        }
+        assert!(top.service.local_dispatch(SITE, &name).await?.is_none());
+        let _ = top.router.shutdown().await;
+        drop(gate);
+        name
+    };
+    drop(top);
+
+    let report = timeout(WAIT, crawl).await??;
+    assert_eq!(report.captured, 2);
+
+    let latest = second
+        .peer
+        .service
+        .local_dispatch(SITE, &name)
+        .await?
+        .context("missing crawl on resumed planned fallback")?;
+    assert_eq!(latest.author, second.id());
+    assert!(latest.end.is_some());
+
+    let log = server.log().await;
+    assert_eq!(
+        log.iter()
+            .map(|r| r["target"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["/", "/next"]
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_plan() -> Result<()>
 {
-    let net = Network::new(None).unwrap();
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.segment_archive_bytes = 250.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let side_a = MemoryLookup::new();
     let side_b = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -645,6 +757,8 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
         .chain([&stand_in.peer])
         .collect();
     share_all(&all_refs)?;
+    let dispatch_order = planned[0].peer.service.keep.dispatchers(SITE);
+    planned.sort_by_key(|n| dispatch_order.iter().position(|id| *id == n.id()));
     assert!(
         !stand_in
             .peer
@@ -680,6 +794,9 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
     })
     .await?;
 
+    assert!(stand_in.peer.service.used() > 250);
+    assert_eq!(stand_in.peer.service.segment_count_to_read(SITE).await?, 1);
+
     timeout(WAIT, async {
         loop {
             let (total_b, distinct_b, complete_b) = query_counts(
@@ -699,16 +816,69 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
     .await??;
     assert_eq!(stand_in.peer.service.segment_count_to_read(SITE).await?, 1);
 
+    let request = crawl_request(&server, 2)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let active_crawl = stand_in.peer.service.register(&request, tx);
+    tokio::pin!(active_crawl);
+
+    let active_name = loop {
+        tokio::select! {
+            result = &mut active_crawl => panic!("early end {result:?}"),
+            Some(update) = rx.recv() => {
+                if let owc_crawl::Update::Saved { name, .. } = update {
+                    break name.strip_prefix(&format!("{SITE}/")).unwrap().to_owned();
+                }
+            }
+        }
+    };
+
+    timeout(WAIT, async {
+        loop {
+            if stand_in
+                .peer
+                .service
+                .local_dispatch(SITE, &active_name)
+                .await?
+                .is_some_and(|c| c.checkpoint.matched == 1 && c.end.is_none())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
     side_a.set_endpoint_info(stand_in.peer.service.endpoint.addr());
     for node in &planned {
         side_b.set_endpoint_info(node.peer.service.endpoint.addr());
     }
+    let all_refs: Vec<&Peer> = planned
+        .iter()
+        .map(|n| &n.peer)
+        .chain([&stand_in.peer])
+        .collect();
     share_all(&all_refs)?;
 
+    let active_report = timeout(WAIT, active_crawl).await??;
+    assert_eq!(active_report.captured, 2);
+
+    let handed = planned[0]
+        .peer
+        .service
+        .local_dispatch(SITE, &active_name)
+        .await?
+        .context("missing handed-back active crawl on top dispatcher")?;
+    assert_eq!(handed.author, planned[0].id());
+    assert!(handed.end.is_some());
+
     until(|| {
+        for n in &planned {
+            n.peer.service.check_copies(&n.store);
+        }
         let archived = planned
             .iter()
-            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 4));
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 6));
         let indexed = planned
             .iter()
             .all(|n| n.store.with_store(|s| s.indexed(SITE)));
@@ -722,7 +892,7 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
         loop {
             let mut all_dispatches = true;
             for n in &planned {
-                for name in [&crawl_a, &crawl_b] {
+                for name in [&crawl_a, &crawl_b, &active_name] {
                     let saved = n.peer.service.local_dispatch(SITE, name).await?;
                     all_dispatches &= saved.is_some_and(|c| c.end.is_some());
                 }
@@ -732,7 +902,13 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
                 .service
                 .local_dispatch(SITE, &crawl_b)
                 .await?
-                .is_none();
+                .is_none()
+                && stand_in
+                    .peer
+                    .service
+                    .local_dispatch(SITE, &active_name)
+                    .await?
+                    .is_none();
             if all_dispatches && stand_in_clean {
                 break;
             }
@@ -751,23 +927,618 @@ async fn a_network_split_with_stand_ins_merges_all_captures_and_settles_to_the_p
             "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site = 'resume.test'",
         )
         .await?;
-        assert_eq!((total, distinct), (4, 4));
+        assert_eq!((total, distinct), (6, 6));
         assert!(complete);
         let (all_total, all_distinct, all_complete) = query_counts(
             asker,
             "SELECT count(*), count(DISTINCT capture_id) FROM captures",
         )
         .await?;
-        assert_eq!((all_total, all_distinct), (4, 4));
+        assert_eq!((all_total, all_distinct), (6, 6));
         assert!(all_complete);
-        assert_eq!(asker.service.segment_count_to_read(SITE).await?, 1);
     }
-    for capture in planned[0]
-        .store
-        .with_store(|s| s.captures(&Segment::from_key(SITE)))?
-    {
-        ids.insert(capture.capture_id);
+    let segments = planned[0].peer.service.segment_count_to_read(SITE).await?;
+    for segment in 0..segments {
+        let key = if segment == 0 {
+            SITE.to_owned()
+        } else {
+            format!("{SITE}#{segment}")
+        };
+        for node in planned.iter().chain([&stand_in]) {
+            if node.store.with_store(|s| s.has_site(&key)) {
+                for capture in node
+                    .store
+                    .with_store(|s| s.captures(&Segment::from_key(&key)))?
+                {
+                    ids.insert(capture.capture_id);
+                }
+            }
+        }
     }
-    assert_eq!(ids.len(), 4);
+    assert_eq!(ids.len(), 6);
+    Ok(())
+}
+
+fn saved_crawl(name: &str) -> SavedCrawl {
+    SavedCrawl {
+        name: name.into(),
+        pattern: format!("https://{SITE}/*"),
+        from: format!("https://{SITE}/"),
+        limit: 2,
+        began: 1,
+    }
+}
+
+fn progress_checkpoint(clock: i64) -> Checkpoint {
+    Checkpoint {
+        visited: [(
+            format!("https://{SITE}/"),
+            Some(Kept::First([1; 32].into())),
+        )]
+        .into(),
+        matched: 1,
+        pending: vec![Pending {
+            linked: format!("https://{SITE}/next").parse().unwrap(),
+            jump: true,
+            keep: true,
+            follows: Some(Hash::from([1; 32])),
+            redirects: 0,
+            start: false,
+        }],
+        clock,
+        next_at: 3,
+        interval_micros: 1000,
+        ..Default::default()
+    }
+}
+
+fn end_note(name: &str) -> EndNote {
+    EndNote {
+        site: SITE.into(),
+        name: name.into(),
+        began: 1,
+        ended: 25,
+        capped: false,
+    }
+}
+
+#[tokio::test]
+async fn a_returning_dispatcher_adopts_newer_stand_in_progress_and_end_note() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_four_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let order = peers[0].service.keep.dispatchers(SITE);
+    let mut planned = Vec::new();
+    let mut d = None;
+    for peer in peers {
+        if order.contains(&peer.id()) {
+            planned.push(peer);
+        } else {
+            d = Some(peer);
+        }
+    }
+    planned.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [a, b, c]: [Peer; 3] = planned.try_into().ok().unwrap();
+    let d = d.unwrap();
+    let b_id = b.id();
+    let c_id = c.id();
+    let a_id = a.id();
+    let b_key = b.service.endpoint.secret_key().clone();
+    let c_key = c.service.endpoint.secret_key().clone();
+    let a_key = a.service.endpoint.secret_key().clone();
+    let _ = b.router.shutdown().await;
+    let _ = c.router.shutdown().await;
+    let b_dir = b.dir;
+    let c_dir = c.dir;
+    for peer in [&a, &d] {
+        peer.service
+            .no_answer(b_id, peer.service.renewal_number(b_id));
+        peer.service
+            .no_answer(c_id, peer.service.renewal_number(c_id));
+    }
+
+    let ended_name = "ended-handback";
+    let mut state = a.service.new_dispatch(saved_crawl(ended_name));
+    state = a.service.save_dispatch(&state).await?;
+    state.checkpoint = progress_checkpoint(2);
+    let a_rev2 = a.service.save_dispatch(&state).await?;
+    a.service.repair_dispatch(SITE, ended_name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, ended_name).await?,
+        Some(a_rev2.clone())
+    );
+
+    let open_name = "open-handback";
+    let mut open = a.service.new_dispatch(saved_crawl(open_name));
+    open = a.service.save_dispatch(&open).await?;
+    open.checkpoint = progress_checkpoint(3);
+    let a_open2 = a.service.save_dispatch(&open).await?;
+    a.service.repair_dispatch(SITE, open_name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, open_name).await?,
+        Some(a_open2.clone())
+    );
+
+    let _ = a.router.shutdown().await;
+    let a_dir = a.dir;
+    d.service.no_answer(a_id, d.service.renewal_number(a_id));
+
+    let (mut resumed, running) = d
+        .service
+        .resume_dispatch(SITE, ended_name)
+        .await?
+        .context("stand-in did not resume ended_name")?;
+    assert_eq!(resumed, a_rev2);
+    resumed.checkpoint = progress_checkpoint(10);
+    let all = d.service.keep.all_dispatchers(SITE);
+    resumed = d.service.commit_dispatch(&resumed, &all).await?;
+    resumed.end = Some(end_note(ended_name));
+    let d_ended = d.service.commit_dispatch(&resumed, &all).await?;
+    drop(running);
+
+    let (mut resumed_open, running_open) = d
+        .service
+        .resume_dispatch(SITE, open_name)
+        .await?
+        .context("stand-in did not resume open_name")?;
+    assert_eq!(resumed_open, a_open2);
+    resumed_open.checkpoint = progress_checkpoint(20);
+    let d_open = d.service.commit_dispatch(&resumed_open, &all).await?;
+    drop(running_open);
+
+    let a = Peer::open(&net, &lookup, a_dir, a_key).await;
+    assert_eq!(
+        a.service.local_dispatch(SITE, ended_name).await?,
+        Some(a_rev2)
+    );
+    assert_eq!(
+        a.service.local_dispatch(SITE, open_name).await?,
+        Some(a_open2)
+    );
+    share_all(&[&a, &d])?;
+    for peer in [&a, &d] {
+        peer.service
+            .no_answer(b_id, peer.service.renewal_number(b_id));
+        peer.service
+            .no_answer(c_id, peer.service.renewal_number(c_id));
+    }
+
+    a.service.repair_dispatch(SITE, ended_name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, ended_name).await?,
+        Some(d_ended.clone())
+    );
+    assert_eq!(
+        a.service.local_dispatch(SITE, ended_name).await?,
+        Some(d_ended.clone())
+    );
+
+    let (handed, confirmed) = d.service.hand_back_dispatch(&d_open, &all).await?;
+    assert!(confirmed);
+    assert_eq!(
+        a.service.local_dispatch(SITE, open_name).await?,
+        Some(handed.clone())
+    );
+    let (mut adopted, running_a) = a
+        .service
+        .resume_dispatch(SITE, open_name)
+        .await?
+        .context("returning dispatcher did not adopt stand-in progress")?;
+    assert_eq!(adopted, handed);
+    adopted.end = Some(end_note(open_name));
+    let a_finished = a.service.save_dispatch(&adopted).await?;
+    drop(running_a);
+    assert!(a_finished.end.is_some());
+
+    let b = Peer::open(&net, &lookup, b_dir, b_key).await;
+    let c = Peer::open(&net, &lookup, c_dir, c_key).await;
+    share_all(&[&a, &b, &c, &d])?;
+    for name in [ended_name, open_name] {
+        a.service.repair_dispatch(SITE, name, false).await?;
+        b.service.repair_dispatch(SITE, name, false).await?;
+        d.service.repair_dispatch(SITE, name, false).await?;
+        for peer in [&a, &b, &c] {
+            let saved = peer
+                .service
+                .local_dispatch(SITE, name)
+                .await?
+                .context("missing dispatch on planned peer")?;
+            assert!(saved.end.is_some());
+        }
+        assert!(d.service.local_dispatch(SITE, name).await?.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_partial_outage_falls_back_to_the_fourth_peer_across_archive_index_and_dispatch()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_four_keys(SITE);
+    let mut nodes = Vec::new();
+    for key in keys {
+        nodes.push(LivePeer::start(&net, &lookup, &server, tempfile::tempdir()?, key).await?);
+    }
+    let refs: Vec<&Peer> = nodes.iter().map(|n| &n.peer).collect();
+    share_all(&refs)?;
+    let d = nodes.pop().unwrap();
+    let dispatch_order = d.peer.service.keep.dispatchers(SITE);
+    nodes.sort_by_key(|n| dispatch_order.iter().position(|id| *id == n.id()));
+    let [a, b, c]: [LivePeer; 3] = nodes.try_into().ok().unwrap();
+    let c_id = c.id();
+    let (c_dir, c_key) = c.stop().await;
+
+    let (first_crawl, report) = run_crawl(&a.peer, &server, 2).await?;
+    assert_eq!(report.captured, 2);
+
+    until(|| {
+        for n in [&a, &b, &d] {
+            n.peer.service.check_copies(&n.store);
+        }
+        let archived = [&a, &b, &d]
+            .iter()
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 2));
+        let indexed = [&a, &b, &d]
+            .iter()
+            .all(|n| n.store.with_store(|s| s.indexed(SITE)));
+        archived && indexed
+    })
+    .await
+    .context("waiting for 4th peer archive and index on single-peer outage")?;
+
+    timeout(WAIT, async {
+        loop {
+            let mut all = true;
+            for n in [&a, &b, &d] {
+                let saved = n.peer.service.local_dispatch(SITE, &first_crawl).await?;
+                all &= saved.is_some_and(|c| c.end.is_some());
+            }
+            if all {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for 4th peer dispatch copy on single-peer outage")??;
+
+    let b_id = b.id();
+    let (b_dir, b_key) = b.stop().await;
+    for n in [&a, &d] {
+        n.peer
+            .service
+            .no_answer(b_id, n.peer.service.renewal_number(b_id));
+        n.peer
+            .service
+            .no_answer(c_id, n.peer.service.renewal_number(c_id));
+    }
+
+    let request = crawl_request(&server, 1)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let register = a.peer.service.register(&request, tx);
+    tokio::pin!(register);
+    let mut second_crawl = None;
+    let mut confirmed_two = false;
+    let report = loop {
+        tokio::select! {
+            result = &mut register => break result?,
+            Some(update) = rx.recv() => {
+                if let owc_crawl::Update::Saved { name, copies, .. } = update {
+                    second_crawl = name.split_once('/').map(|(_, n)| n.to_owned());
+                    confirmed_two |= copies >= 2;
+                }
+            }
+        }
+    };
+    while let Ok(update) = rx.try_recv() {
+        if let owc_crawl::Update::Saved { name, copies, .. } = update {
+            second_crawl = name.split_once('/').map(|(_, n)| n.to_owned());
+            confirmed_two |= copies >= 2;
+        }
+    }
+    assert_eq!(report.captured, 1);
+    assert!(confirmed_two);
+    let second_crawl = second_crawl.context("missing second crawl name")?;
+
+    until(|| {
+        for n in [&a, &d] {
+            n.peer.service.check_copies(&n.store);
+        }
+        [&a, &d]
+            .iter()
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 3))
+            && d.store.with_store(|s| s.indexed(SITE))
+    })
+    .await
+    .context("waiting for 4th peer copy on two-peer outage")?;
+
+    let b = LivePeer::start(&net, &lookup, &server, b_dir, b_key).await?;
+    let c = LivePeer::start(&net, &lookup, &server, c_dir, c_key).await?;
+    let all_refs = [&a.peer, &b.peer, &c.peer, &d.peer];
+    share_all(&all_refs)?;
+
+    until(|| {
+        for n in [&a, &b, &c, &d] {
+            n.peer.service.check_copies(&n.store);
+        }
+        let archived = [&a, &b, &c]
+            .iter()
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 3));
+        let indexed = [&a, &b, &c]
+            .iter()
+            .all(|n| n.store.with_store(|s| s.indexed(SITE)));
+        let d_clean = !d.store.with_store(|s| s.has_site(SITE)) && !d.peer.service.has_displaced();
+        archived && indexed && d_clean
+    })
+    .await
+    .context("waiting for partial outage handover back to planned holders")?;
+
+    timeout(WAIT, async {
+        loop {
+            let mut planned_have = true;
+            for n in [&a, &b, &c] {
+                for name in [&first_crawl, &second_crawl] {
+                    planned_have &= n
+                        .peer
+                        .service
+                        .local_dispatch(SITE, name)
+                        .await?
+                        .is_some_and(|c| c.end.is_some());
+                }
+            }
+            let d_empty = d
+                .peer
+                .service
+                .local_dispatch(SITE, &first_crawl)
+                .await?
+                .is_none()
+                && d.peer
+                    .service
+                    .local_dispatch(SITE, &second_crawl)
+                    .await?
+                    .is_none();
+            if planned_have && d_empty {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for dispatch cleanup after partial outage")??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_sides_of_a_split_report_incomplete_for_site_whole_corpus_and_crawl_status()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let side_one = MemoryLookup::new();
+    let side_two = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_four_keys(SITE);
+
+    let probe_board = Board::from(
+        keys.iter()
+            .map(|key| {
+                let id = key.public().to_string();
+                Offer {
+                    id: id.clone(),
+                    fleet: id,
+                    storage: 1 << 40,
+                    cpu_millicores: 2000,
+                    memory_bytes: 4 << 30,
+                    renders_pages: true,
+                    reliability_step: Some(1),
+                    total_step: None,
+                    holds_archive: None,
+                    holds_index: None,
+                    displaced: false,
+                    not_ready: Vec::new(),
+                    no_answer: false,
+                    data_centre: false,
+                    connection: None,
+                    slow_disk: false,
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    let idx_order: Vec<EndpointId> = job_order(&probe_board, Job::Index, SITE.as_bytes())
+        .into_iter()
+        .map(|o| o.id.parse().unwrap())
+        .collect();
+    let rank0_key = keys
+        .iter()
+        .find(|k| k.public() == idx_order[0])
+        .unwrap()
+        .clone();
+    let rank1_key = keys
+        .iter()
+        .find(|k| k.public() == idx_order[1])
+        .unwrap()
+        .clone();
+    let rank2_key = keys
+        .iter()
+        .find(|k| k.public() == idx_order[2])
+        .unwrap()
+        .clone();
+    let stand_in_key = keys[3].clone();
+
+    let rank0 = LivePeer::start(&net, &side_one, &server, tempfile::tempdir()?, rank0_key).await?;
+    let stand_in =
+        LivePeer::start(&net, &side_one, &server, tempfile::tempdir()?, stand_in_key).await?;
+    let rank1 = LivePeer::start(&net, &side_two, &server, tempfile::tempdir()?, rank1_key).await?;
+    let rank2 = LivePeer::start(&net, &side_two, &server, tempfile::tempdir()?, rank2_key).await?;
+
+    share_all(&[&rank0.peer, &rank1.peer, &rank2.peer, &stand_in.peer])?;
+    assert_eq!(rank1.peer.service.keep.indexers(SITE)[0], rank0.id());
+    assert_eq!(rank1.peer.service.keep.indexers(SITE)[1], rank1.id());
+    assert_eq!(rank1.peer.service.keep.indexers(SITE)[2], rank2.id());
+
+    for n in [&rank0, &stand_in] {
+        for other in [rank1.id(), rank2.id()] {
+            n.peer
+                .service
+                .no_answer(other, n.peer.service.renewal_number(other));
+        }
+    }
+    for n in [&rank1, &rank2] {
+        for other in [rank0.id(), stand_in.id()] {
+            n.peer
+                .service
+                .no_answer(other, n.peer.service.renewal_number(other));
+        }
+    }
+
+    let (_, report_one) = run_crawl(&rank0.peer, &server, 2).await?;
+    assert_eq!(report_one.captured, 2);
+    let (crawl_two, report_two) = run_crawl(&rank1.peer, &server, 2).await?;
+    assert_eq!(report_two.captured, 2);
+
+    until(|| {
+        rank0.store.with_store(|s| s.indexed(SITE))
+            && rank1.store.with_store(|s| s.indexed(SITE))
+            && rank2.store.with_store(|s| s.indexed(SITE))
+    })
+    .await?;
+
+    share_all(&[&rank0.peer, &stand_in.peer])?;
+    share_all(&[&rank1.peer, &rank2.peer])?;
+
+    let (total_two, _, complete_two_site) = query_counts(
+        &rank1.peer,
+        "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site = 'resume.test'",
+    )
+    .await?;
+    assert_eq!(total_two, 2);
+    assert!(!complete_two_site);
+
+    let (all_two, _, complete_two_all) = query_counts(
+        &rank1.peer,
+        "SELECT count(*), count(DISTINCT capture_id) FROM captures",
+    )
+    .await?;
+    assert_eq!(all_two, 2);
+    assert!(!complete_two_all);
+
+    let (all_one, _, complete_one_all) = query_counts(
+        &rank0.peer,
+        "SELECT count(*), count(DISTINCT capture_id) FROM captures",
+    )
+    .await?;
+    assert_eq!(all_one, 2);
+    assert!(!complete_one_all);
+
+    let run = start(&rank1.peer, "SELECT count(*) FROM pages").await?;
+    assert!(!run.status.is_complete());
+    let (rows, _) = collect(run).await?;
+    assert_eq!(rows, [vec![Value::Integer(2)]]);
+
+    let run = start(&rank0.peer, "SELECT count(*) FROM pages").await?;
+    assert!(!run.status.is_complete());
+    let (rows, _) = collect(run).await?;
+    assert_eq!(rows, [vec![Value::Integer(2)]]);
+
+    let status_two = rank1
+        .peer
+        .service
+        .crawl_status(&format!("{SITE}/{crawl_two}"))
+        .await?;
+    assert_eq!(status_two.captures, 2);
+    assert_eq!(status_two.ready_captures, 2);
+
+    let rank0_id = rank0.id();
+    let _ = rank0.stop().await;
+    stand_in
+        .peer
+        .service
+        .no_answer(rank0_id, stand_in.peer.service.renewal_number(rank0_id));
+    let (crawl_stand_in, report_stand_in) = run_crawl(&stand_in.peer, &server, 1).await?;
+    assert_eq!(report_stand_in.captured, 1);
+    until(|| stand_in.store.with_store(|s| s.indexed(SITE))).await?;
+
+    let status_stand_in = stand_in
+        .peer
+        .service
+        .crawl_status(&format!("{SITE}/{crawl_stand_in}"))
+        .await?;
+    assert_eq!(status_stand_in.captures, 1);
+    assert!(status_stand_in.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_four_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let d = peers.pop().unwrap();
+    let dispatch_order = d.service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| dispatch_order.iter().position(|id| *id == p.id()));
+    let [a, b, c]: [Peer; 3] = peers.try_into().ok().unwrap();
+    let a_id = a.id();
+    let b_id = b.id();
+    let c_id = c.id();
+    let _ = a.router.shutdown().await;
+    let _ = b.router.shutdown().await;
+    let _ = c.router.shutdown().await;
+    for id in [a_id, b_id, c_id] {
+        d.service.no_answer(id, d.service.renewal_number(id));
+    }
+
+    let name = "fast-recovery";
+    let mut state = d.service.new_dispatch(saved_crawl(name));
+    state = d.service.save_dispatch(&state).await?;
+    state.checkpoint = progress_checkpoint(4);
+    let saved = d.service.save_dispatch(&state).await?;
+
+    d.service.traffic.lock().unwrap().clear();
+    timeout(protocol::HANDSHAKE / 2, async {
+        for _ in 0..3 {
+            assert_eq!(
+                d.service.dispatch_status(SITE, name).await?,
+                Some(saved.clone())
+            );
+            assert_eq!(
+                d.service
+                    .first_dispatch(SITE, name, |_| true)
+                    .await?
+                    .map(|(s, _)| s),
+                Some(saved.clone())
+            );
+            let (resumed, running) = d
+                .service
+                .resume_dispatch(SITE, name)
+                .await?
+                .context("stand-in did not resume")?;
+            assert_eq!(resumed, saved);
+            drop(running);
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    let traffic = d.service.traffic.lock().unwrap().clone();
+    assert!(
+        !traffic
+            .iter()
+            .any(|(id, _)| [a_id, b_id, c_id].contains(id)),
+        "unexpected traffic to silent peers: {traffic:?}"
+    );
     Ok(())
 }
