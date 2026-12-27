@@ -197,6 +197,28 @@ impl Connections {
         confirmation: Confirmation,
     ) -> Result<Choices, String> {
         let target = Target::local();
+        let has_pending_remote = self
+            .snapshot()
+            .saved
+            .iter()
+            .any(|c| c.target.ssh.is_some() && c.pending.is_some());
+        let mut clear_pending = matches!(input.source, Source::Solo);
+        if !clear_pending && has_pending_remote {
+            clear_pending = match Client::connect(&owc_control::peer_dir(&self.local_data)).await {
+                Ok(client) => client
+                    .status()
+                    .await
+                    .ok()
+                    .and_then(|info| info.effective_lock())
+                    .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork),
+                Err(_) => self
+                    .review_delete(generation)
+                    .await
+                    .ok()
+                    .and_then(|review| review["removed"].as_bool())
+                    .unwrap_or(false),
+            };
+        }
         let peer_id = self
             .setup_in(generation, &self.local_data, input, Some(confirmation))
             .await?;
@@ -204,18 +226,17 @@ impl Connections {
         if peer.peer_id != peer_id || !matches!(peer.state, PeerState::Running) {
             return Err(LOST.into());
         }
-        self.replace(
-            Some(target.clone()),
-            Some(Connection {
-                target,
-                peer_id,
-                pending: None,
-                name: None,
-            }),
-            None,
-            Some(generation),
-            true,
-        )
+        let local = Connection {
+            target: target.clone(),
+            peer_id,
+            pending: None,
+            name: None,
+        };
+        if clear_pending || peer.solo {
+            self.replace_clearing_pending(Some(target), Some(local), Some(generation))
+        } else {
+            self.replace(Some(target), Some(local), None, Some(generation), true)
+        }
         .map_err(|_| LOST)?;
         Ok(self.snapshot())
     }
@@ -940,6 +961,20 @@ mod tests {
         }
 
         let generation = member.1.snapshot().generation;
+        member
+            .1
+            .change_saved(generation, |saved| {
+                saved.push(Connection {
+                    target: Target {
+                        ssh: Some("studio".into()),
+                        data: None,
+                    },
+                    peer_id: first.peer_id.clone(),
+                    pending: Some(crate::connection::Pending::Move),
+                    name: Some("Studio".into()),
+                });
+            })
+            .unwrap();
         let review_text = member
             .1
             .setup(
@@ -970,6 +1005,13 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(
+            rejoined_choices
+                .saved
+                .iter()
+                .filter(|c| c.target.ssh.is_some())
+                .all(|c| c.pending.is_none())
+        );
         let rejoined = member
             .1
             .active()
@@ -1036,6 +1078,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
+        member
+            .1
+            .change_saved(rejoined_choices.generation, |saved| {
+                for entry in saved {
+                    if entry.target.ssh.is_some() {
+                        entry.pending = Some(crate::connection::Pending::Move);
+                    }
+                }
+            })
+            .unwrap();
         let solo_review_text = member
             .1
             .setup(
@@ -1050,7 +1102,7 @@ mod tests {
         let solo_review: serde_json::Value = serde_json::from_str(&solo_review_text).unwrap();
         assert_eq!(solo_review["action"], "solo");
         assert!(!solo_review["moves"].is_null());
-        member
+        let solo_choices = member
             .1
             .finish_setup(
                 rejoined_choices.generation,
@@ -1066,6 +1118,22 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(
+            solo_choices
+                .saved
+                .iter()
+                .filter(|c| c.target.ssh.is_some())
+                .all(|c| c.pending.is_none())
+        );
+        let reopened = Connections::load(member.1.path.clone(), member.0.path().into()).unwrap();
+        assert!(
+            reopened
+                .snapshot()
+                .saved
+                .iter()
+                .filter(|c| c.target.ssh.is_some())
+                .all(|c| c.pending.is_none())
+        );
         let solo = member
             .1
             .active()

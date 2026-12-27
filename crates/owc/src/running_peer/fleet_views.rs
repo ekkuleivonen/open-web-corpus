@@ -339,15 +339,15 @@ impl RunningPeer {
         &self,
         incoming: Vec<StoredView>,
     ) -> Result<Vec<String>, ViewError> {
-        if !self.fleets.in_my_fleet(self.endpoint.id()) {
-            return Err(ViewError::Internal("Not in this fleet.".into()));
-        }
         let mut solo_views: Vec<StoredView> = incoming
             .into_iter()
             .filter(|entry| !entry.deleted)
             .collect();
         if solo_views.is_empty() {
             return Ok(Vec::new());
+        }
+        if !self.fleets.in_my_fleet(self.endpoint.id()) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
         }
         solo_views.sort_by(|a, b| a.name.cmp(&b.name));
         let author = self.endpoint.id().to_string();

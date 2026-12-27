@@ -952,7 +952,10 @@ impl Start {
                         || (action != "create" && found.is_readable())
                 }
             });
-        if moving && staged_dir(data).try_exists().map_err(|e| e.to_string())? {
+        if moving
+            && !existing.as_ref().is_some_and(Found::is_removed)
+            && staged_dir(data).try_exists().map_err(|e| e.to_string())?
+        {
             return Err(
                 "this computer is still moving its pages from the last network; try again when it finishes"
                     .into(),
@@ -1048,6 +1051,10 @@ impl Start {
                 if moving {
                     let note = if solo {
                         "The pages your computers fetched and your saved views will move into solo mode. Pages other people fetched are not copied. Crawl history won’t transfer."
+                    } else if found.is_removed()
+                        && found.network_id() == Some(network.id().as_str())
+                    {
+                        "Your local captures and saved views will move back into this network with a new peer ID. Crawl history won’t transfer."
                     } else if found.is_removed() {
                         "The pages your computers fetched and your saved views will move into this network with a new peer ID. Pages other people fetched are not copied. Crawl history won’t transfer."
                     } else {
@@ -1119,7 +1126,8 @@ impl Start {
             };
             let setup_lock = replace::lock_setup(data)?;
             let staged = staged_dir(data);
-            if staged.try_exists().map_err(|e| e.to_string())? {
+            let staged_exists = staged.try_exists().map_err(|e| e.to_string())?;
+            if staged_exists && !found.is_removed() {
                 return Err(
                     "this computer is still moving its pages from the last network; try again when it finishes"
                         .into(),
@@ -1144,10 +1152,24 @@ impl Start {
             .map_err(|e| e.to_string())?;
             drop(lock);
             seal_store(&folder)?;
+            let extra_sources = if staged_exists {
+                owc::moving::merge_staged(&staged, &folder)?
+            } else {
+                Vec::new()
+            };
+            let target_network_id = target_saved.network.network_id();
+            if source_saved.network.network_id() == target_network_id
+                || extra_sources
+                    .iter()
+                    .any(|source| source.source_network_id == target_network_id)
+            {
+                owc::moving::carry_same_network_chunks(&folder, stage.path(), target_network_id)?;
+            }
             let manifest = MoveManifest {
                 source_peer: source_saved.peer,
                 source_network_id: source_saved.network.network_id(),
                 source_fleet_id: Some(source_saved.fleet_id),
+                extra_sources,
                 target_peer: target_saved.peer,
                 target_network_id: target_saved.network.network_id(),
                 target_fleet_id: target_saved.fleet_id,
@@ -1157,6 +1179,12 @@ impl Start {
                 imported_captures: 0,
             };
             write_manifest(&folder, &manifest)?;
+            if staged_exists {
+                let _ = File::open(&folder).and_then(|dir| dir.sync_all());
+                fs::remove_dir_all(&staged)
+                    .map_err(|e| format!("could not clear previous staged move: {e}"))?;
+                let _ = File::open(data).and_then(|dir| dir.sync_all());
+            }
             let stage_path = stage.keep();
             if let Err(error) = renameat_with(CWD, &folder, CWD, &staged, RenameFlags::NOREPLACE) {
                 let _ = fs::remove_dir_all(&stage_path);

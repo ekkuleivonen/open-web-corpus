@@ -30,12 +30,22 @@ const MAX_VIEW_RETRIES: usize = 3;
 const MAX_CAPTURE_ATTEMPTS: usize = 4;
 const DEFERRED_CHUNK_PAUSE: Duration = Duration::from_secs(15);
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveSource {
+    pub source_peer: EndpointId,
+    pub source_network_id: [u8; 32],
+    #[serde(default)]
+    pub source_fleet_id: Option<EndpointId>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MoveManifest {
     pub source_peer: EndpointId,
     pub source_network_id: [u8; 32],
     #[serde(default)]
     pub source_fleet_id: Option<EndpointId>,
+    #[serde(default)]
+    pub extra_sources: Vec<MoveSource>,
     pub target_peer: EndpointId,
     pub target_network_id: [u8; 32],
     pub target_fleet_id: EndpointId,
@@ -206,23 +216,170 @@ fn verify_chunk_hash(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn merge_staged(staged: &Path, folder: &Path) -> Result<Vec<MoveSource>, String> {
+    let prev = read_manifest(staged)?
+        .ok_or_else(|| format!("{} is missing its moving manifest", staged.display()))?;
+    let mut sources = vec![MoveSource {
+        source_peer: prev.source_peer,
+        source_network_id: prev.source_network_id,
+        source_fleet_id: prev.source_fleet_id,
+    }];
+    for extra in prev.extra_sources {
+        if !sources.contains(&extra) {
+            sources.push(extra);
+        }
+    }
+    let staged_archive = staged.join("archive");
+    let target_archive = folder.join("archive");
+    for src in sealed_warc_files(staged)? {
+        let rel = src
+            .strip_prefix(&staged_archive)
+            .map_err(|e| format!("{}: {e}", src.display()))?;
+        let dest = target_archive.join(rel);
+        if dest.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        if fs::hard_link(&src, &dest).is_err() {
+            fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = File::open(parent).and_then(|dir| dir.sync_all());
+        }
+    }
+    if !prev.views_done {
+        let staged_views_path = staged.join(VIEWS_FILE);
+        let staged_views: Vec<StoredView> = match fs::read(&staged_views_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("{}: {e}", staged_views_path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(format!("{}: {error}", staged_views_path.display())),
+        };
+        let staged_active: Vec<StoredView> = staged_views
+            .into_iter()
+            .filter(|entry| !entry.deleted)
+            .collect();
+        if !staged_active.is_empty() {
+            let folder_views_path = folder.join(VIEWS_FILE);
+            let mut merged: Vec<StoredView> = match fs::read(&folder_views_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("{}: {e}", folder_views_path.display()))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(format!("{}: {error}", folder_views_path.display())),
+            };
+            let existing: BTreeSet<String> = merged.iter().map(|v| v.name.clone()).collect();
+            for view in staged_active {
+                if !existing.contains(&view.name) {
+                    merged.push(view);
+                }
+            }
+            let bytes = serde_json::to_vec(&merged).map_err(|e| e.to_string())?;
+            replace_private(&folder_views_path, &bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    match fs::remove_file(folder.join(FOLLOWS_FILE)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(sources)
+}
+
+pub fn carry_same_network_chunks(
+    from_peer: &Path,
+    to_peer: &Path,
+    target_network_id: [u8; 32],
+) -> Result<(), String> {
+    let (_, _, mut target_store) = Membership::open_store(to_peer)?;
+    let mut known_meta: BTreeMap<[u8; 32], (String, owc_store::ArchiveChunk)> = BTreeMap::new();
+    if let Ok((_, _, from_store)) = Membership::open_store(from_peer) {
+        for segment in from_store.segments() {
+            if let Ok(chunks) = from_store.sealed_chunks(&segment.site) {
+                for chunk in chunks {
+                    known_meta.insert(chunk.hash, (segment.site.clone(), chunk));
+                }
+            }
+        }
+    }
+    for src in sealed_warc_files(from_peer)? {
+        let bytes = fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        verify_chunk_hash(&src, &bytes)?;
+        let entries = scan_capture_ranges(&bytes).map_err(|e| format!("{}: {e}", src.display()))?;
+        if entries.is_empty()
+            || !entries
+                .iter()
+                .all(|entry| *entry.record.network_id == target_network_id)
+        {
+            continue;
+        }
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let (site, chunk) = match known_meta.get(&hash) {
+            Some((site, chunk)) => (site.clone(), *chunk),
+            None => {
+                let url = Url::parse(&entries[0].record.url)
+                    .map_err(|e| format!("{}: {e}", src.display()))?;
+                let segment = Segment::of(&url).map_err(|e| format!("{}: {e}", src.display()))?;
+                let id = entries[0].record.observed_at.max(0) as u64;
+                (
+                    segment.site,
+                    owc_store::ArchiveChunk {
+                        id,
+                        end: bytes.len() as u64,
+                        hash,
+                    },
+                )
+            }
+        };
+        target_store
+            .receive_sealed(&site, chunk, &bytes)
+            .map_err(|e| format!("{}: {e}", src.display()))?;
+        fs::remove_file(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    Ok(())
+}
+
 fn is_mine(record: &CaptureRecord, manifest: &MoveManifest) -> Result<bool, String> {
-    if *record.network_id != manifest.source_network_id {
+    let primary = MoveSource {
+        source_peer: manifest.source_peer,
+        source_network_id: manifest.source_network_id,
+        source_fleet_id: manifest.source_fleet_id,
+    };
+    let mut matched_network = false;
+    for source in std::iter::once(&primary).chain(&manifest.extra_sources) {
+        if *record.network_id != source.source_network_id {
+            continue;
+        }
+        matched_network = true;
+        if source.source_network_id == manifest.target_network_id {
+            return Ok(true);
+        }
+        let mine = match source.source_fleet_id {
+            Some(fleet) => *record.fleet_id == *fleet.as_bytes(),
+            None => *record.peer == *source.source_peer.as_bytes(),
+        };
+        if mine {
+            return Ok(true);
+        }
+    }
+    if !matched_network {
         return Err("the old archive contains a capture from a different network".into());
     }
-    Ok(match manifest.source_fleet_id {
-        Some(fleet) => *record.fleet_id == *fleet.as_bytes(),
-        None => *record.peer == *manifest.source_peer.as_bytes(),
-    })
+    Ok(false)
 }
 
 struct FormerPeers {
-    same_fleet: bool,
+    target_network_id: [u8; 32],
     fleets: Arc<Fleets>,
     known: Mutex<BTreeMap<[u8; 32], Arc<FormerPeer>>>,
 }
 
 impl FormerPeers {
+    fn keeps_original(&self, record: &CaptureRecord) -> bool {
+        *record.network_id == self.target_network_id
+    }
+
     fn of(&self, record: &CaptureRecord) -> Result<Arc<FormerPeer>, String> {
         let mut known = self.known.lock().unwrap();
         if let Some(former) = known.get(&*record.peer) {
@@ -367,7 +524,7 @@ fn resolve_new_id(
         None => None,
     };
     visiting.remove(&id);
-    let new_id = if former.same_fleet {
+    let new_id = if former.keeps_original(record) {
         id
     } else {
         former.of(record)?.capture_id(record, remapped_follows)
@@ -553,7 +710,7 @@ async fn import_chunk(
                 .record()
                 .follows
                 .and_then(|prev| chunk_follows.get(&*prev).copied());
-            let moved = if chunk_former.same_fleet {
+            let moved = if chunk_former.keeps_original(original.record()) {
                 original
             } else {
                 chunk_former
@@ -598,7 +755,7 @@ async fn import_chunk(
         let mut last_error = String::new();
         let mut delivered = false;
         for attempt in 0..MAX_CAPTURE_ATTEMPTS {
-            if is_shutdown(shutdown) {
+            if is_shutdown(shutdown) || ctx.discovery.is_removed() {
                 return ChunkOutcome::Shutdown;
             }
             let outcome = tokio::select! {
@@ -645,7 +802,7 @@ pub(crate) async fn run(
     mut shutdown: watch::Receiver<Signal>,
 ) {
     let staged = staged_dir(&data_dir);
-    if !staged.exists() {
+    if !staged.exists() || discovery.is_removed() {
         return;
     }
     let mut manifest = match read_manifest(&staged) {
@@ -676,8 +833,7 @@ pub(crate) async fn run(
     }
 
     let former = Arc::new(FormerPeers {
-        same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id)
-            && manifest.source_network_id == manifest.target_network_id,
+        target_network_id: manifest.target_network_id,
         fleets: discovery.running_peer.fleets.clone(),
         known: Mutex::default(),
     });
@@ -728,6 +884,10 @@ pub(crate) async fn run(
         }
     }
 
+    if is_shutdown(&shutdown) || discovery.is_removed() {
+        return;
+    }
+
     let view_error = migrate_views(
         &staged,
         &mut manifest,
@@ -736,7 +896,7 @@ pub(crate) async fn run(
         &mut shutdown,
     )
     .await;
-    if is_shutdown(&shutdown) {
+    if is_shutdown(&shutdown) || discovery.is_removed() {
         return;
     }
 
@@ -752,7 +912,7 @@ pub(crate) async fn run(
     loop {
         let mut deferred = Vec::new();
         for chunk in pending {
-            if is_shutdown(&shutdown) {
+            if is_shutdown(&shutdown) || discovery.is_removed() {
                 return;
             }
             match import_chunk(

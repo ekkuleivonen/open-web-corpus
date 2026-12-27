@@ -2,18 +2,20 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { refusals, waiting } from "@/features/computers/list";
 import { handoverProblem } from "@/features/computers/steps";
 import { useChangeConnection, useChoices } from "@/features/network/queries";
-import { control } from "@/lib/control";
+import { effectivePeerLock } from "@/features/peer/peer-lock";
+import { control, type PeerStatus } from "@/lib/control";
 import { useStore } from "@/lib/store";
 
 const RETRY_MS = 30_000;
 
-export function useWaitingComputers() {
+export function useWaitingComputers(peer?: PeerStatus | null) {
   const saved = useChoices().data?.saved ?? [];
   const change = useChangeConnection();
   const busy = useRef(false);
   const next = useRef(0);
   const refused = useStore(refusals);
-  const list = waiting(saved).filter(({ target }) => refused[target.ssh!]?.discard !== false);
+  const blocked = Boolean(peer?.solo || effectivePeerLock(peer));
+  const list = blocked ? [] : waiting(saved).filter(({ target }) => refused[target.ssh!]?.discard !== false);
   const some = list.length > 0;
 
   const tryNext = useEffectEvent(async () => {

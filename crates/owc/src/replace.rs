@@ -223,6 +223,13 @@ impl Found {
         matches!(self.existing, Existing::Peer { removed: true, .. })
     }
 
+    pub fn network_id(&self) -> Option<&str> {
+        match &self.existing {
+            Existing::Peer { network_id, .. } => Some(network_id.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn archive_files(&self) -> u64 {
         self.files
     }

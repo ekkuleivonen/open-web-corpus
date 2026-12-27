@@ -409,3 +409,47 @@ test("cancelling while pages are being copied stops the removal command", async 
   assert.deepEqual(ui.calls.at(-1), ["cancelRemoval", "studio-id"]);
   assert.ok(ui.button("Remove"));
 });
+
+test("waiting computers never pull a solo or locked local peer into another network", async (t) => {
+  const waitingChoices = { ...added, saved: [saved(here), { ...saved(studio, "old-id"), pending: "move" }] };
+  for (const peer of [
+    { solo: true, lock: null, browser: null },
+    {
+      solo: false,
+      lock: { reason: "removedFromNetwork", title: "Removed from the network", advice: "Join again or start afresh." },
+      browser: null,
+    },
+  ]) {
+    const calls = [];
+    const { window } = new JSDOM("<main></main>", { pretendToBeVisual: true });
+    Object.assign(global, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+    const { createRoot } = require("react-dom/client");
+    const { QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+    const client = new QueryClient();
+    const root = createRoot(document.querySelector("main"));
+    t.after(async () => {
+      await act(async () => root.unmount());
+      client.clear();
+      window.close();
+    });
+    const control = {
+      reviewComputer: async (ssh) => {
+        calls.push(["reviewComputer", ssh]);
+        return review({ direction: "there" });
+      },
+      addComputer: async (ssh) => {
+        calls.push(["addComputer", ssh]);
+        return added;
+      },
+    };
+    const load = loader({
+      "@/lib/control": { control },
+    });
+    client.setQueryData(["connections"], waitingChoices);
+    const { useWaitingComputers } = load("@/features/computers/waiting");
+    const Waiting = () => useWaitingComputers(peer);
+    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Waiting))));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    assert.deepEqual(calls, []);
+  }
+});
