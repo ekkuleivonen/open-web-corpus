@@ -33,6 +33,7 @@ fn status(peer: &str) -> Response {
         damaged_files: vec![],
         connections: Default::default(),
         uptime: None,
+        lock: None,
     })
 }
 
@@ -778,17 +779,21 @@ async fn browser_sandbox_setting_and_status_use_the_verified_control_connection(
         version: "145.0.0.0".into(),
         page: None,
         browser: None,
-        problem: Some("sandbox blocked".into()),
+        problem: None,
         checked_at: Some(1_700_000_000),
         sandbox_blocked: true,
         allow_no_sandbox: false,
         clock_problem: None,
         clock_difference: None,
+        lock: Some(owc_control::PeerLock::sandbox_blocked()),
     };
     let mut with_browser = status("peer");
     with_browser.status.as_mut().unwrap().browser = Some(blocked.clone());
+    with_browser.status.as_mut().unwrap().lock = blocked.lock.clone();
     let (seen, _) = tokio::join!(session.status(), fixture.reply(with_browser));
-    assert_eq!(seen.unwrap().peer.unwrap().browser, Some(blocked.clone()));
+    let peer = seen.unwrap().peer.unwrap();
+    assert_eq!(peer.browser, Some(blocked.clone()));
+    assert_eq!(peer.lock, Some(owc_control::PeerLock::sandbox_blocked()));
 
     let updated = owc_control::BrowserCheck {
         allow_no_sandbox: true,
@@ -805,6 +810,18 @@ async fn browser_sandbox_setting_and_status_use_the_verified_control_connection(
             .unwrap();
     });
     assert_eq!(result.unwrap(), updated);
+
+    let (reinstalled, ()) = tokio::join!(crate::run_reinstall_browser(&session), async {
+        let mut stream = fixture.reply(status("peer")).await;
+        assert_eq!(
+            read_frame::<_, Request>(&mut stream).await.unwrap(),
+            Some(Request::browser_reinstall())
+        );
+        write_frame(&mut stream, &Response::browser_reinstall(updated.clone()))
+            .await
+            .unwrap();
+    });
+    assert_eq!(reinstalled.unwrap(), updated);
 
     let (rejected, ()) = tokio::join!(
         crate::update_browser_sandbox(&session, false),

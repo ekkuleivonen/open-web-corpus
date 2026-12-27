@@ -171,6 +171,10 @@ export const control = {
     if (generation !== expected) throw new Error("The connection changed.");
     return workspace<BrowserCheck>("set_browser_sandbox", { allowNoSandbox });
   },
+  reinstallBrowser: (expected: number) => {
+    if (generation !== expected) throw new Error("The connection changed.");
+    return workspace<BrowserCheck>("reinstall_browser");
+  },
   reports: (scope: Scope) => {
     if (scope.generation !== generation) throw new Error("The connection changed.");
     return workspace<NetworkView>("peer_reports", { networkId: scope.networkId });

@@ -140,7 +140,24 @@ impl RunningPeer {
         self.browser.borrow().clone()
     }
 
+    pub(crate) fn peer_lock(&self) -> Option<owc_control::PeerLock> {
+        if self.fleets.removed(self.endpoint.id()) {
+            return Some(owc_control::PeerLock::removed_from_network());
+        }
+        self.browser_check().effective_lock()
+    }
+
+    pub(crate) fn lock_refusal(&self) -> String {
+        if let Some(lock) = self.peer_lock() {
+            return lock.refusal();
+        }
+        self.browser_check().refusal()
+    }
+
     pub(crate) async fn first_browser_check(&self) {
+        if self.fleets.removed(self.endpoint.id()) {
+            return;
+        }
         let _ = self
             .browser
             .subscribe()
@@ -155,6 +172,9 @@ impl RunningPeer {
     }
 
     pub(crate) fn renders_pages(&self) -> bool {
+        if self.fleets.removed(self.endpoint.id()) {
+            return false;
+        }
         drop(self.read_clock());
         self.browser.borrow().complete()
     }

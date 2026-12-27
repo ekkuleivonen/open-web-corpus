@@ -1083,7 +1083,8 @@ impl OwcMcp {
             "network": {
                 "name": info.name,
                 "connected_peer_active_crawls": info.active_crawls,
-                "complete": info.browser.as_ref().map(owc_control::BrowserCheck::complete),
+                "complete": info.is_complete(),
+                "lock": info.effective_lock(),
                 "browser": info.browser,
                 "neighbours": info.neighbours.len(),
                 "known_peers": info.fleet_ids.len(),

@@ -52,6 +52,7 @@ struct PeerStatus {
     board_peers: u32,
     waiting: Option<&'static str>,
     browser: Option<owc_control::BrowserCheck>,
+    lock: Option<owc_control::PeerLock>,
     fetch_memory: Option<owc_control::FetchMemory>,
     software_version: Option<String>,
     solo: bool,
@@ -62,6 +63,7 @@ impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         let solo = info.is_solo();
         let waiting = info.waiting();
+        let lock = info.effective_lock();
         PeerStatus {
             network_id: info.network_id,
             fleet_id: info.fleet_id,
@@ -74,6 +76,7 @@ impl From<StatusInfo> for PeerStatus {
             board_peers: info.board_peers,
             waiting,
             browser: info.browser,
+            lock,
             fetch_memory: info.fetch_memory,
             software_version: info.software_version,
             solo,
@@ -409,6 +412,18 @@ async fn set_browser_sandbox(
     update_browser_sandbox(&state.session(generation)?, allow_no_sandbox).await
 }
 
+async fn run_reinstall_browser(session: &Session) -> Result<owc_control::BrowserCheck, String> {
+    session.call(true, None, Client::reinstall_browser).await
+}
+
+#[tauri::command]
+async fn reinstall_browser(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<owc_control::BrowserCheck, String> {
+    run_reinstall_browser(&state.session(generation)?).await
+}
+
 #[tauri::command]
 async fn peer_reports(
     state: State<'_, Connections>,
@@ -687,6 +702,7 @@ pub fn run() {
             logs,
             status,
             set_browser_sandbox,
+            reinstall_browser,
             peer_reports,
             connection::peer_action,
             connection::local::choose_setup_file,

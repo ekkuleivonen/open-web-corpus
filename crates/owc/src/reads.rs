@@ -500,8 +500,11 @@ fn render_board(
     sections.join("\n\n")
 }
 
-fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
-    match check {
+fn complete_line(info: &StatusInfo, theme: &Theme) -> String {
+    if let Some(lock) = info.effective_lock() {
+        return format!("{} ({})", theme.warn("no"), lock.refusal());
+    }
+    match &info.browser {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
             (Some(page), browser, warning) => {
                 let sandbox = if check.allow_no_sandbox {
@@ -511,27 +514,13 @@ fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
                 };
                 format!(
                     "{} ({} rendered {page}{sandbox}){}",
-                    if check.complete() {
-                        theme.ok("yes")
-                    } else {
-                        theme.warn("no")
-                    },
+                    theme.ok("yes"),
                     browser.as_deref().unwrap_or("the browser"),
-                    check
-                        .clock_problem
+                    warning
                         .as_ref()
-                        .or(warning.as_ref())
                         .map_or_else(String::new, |warning| format!(" · {warning}"))
                 )
             }
-            _ if let Some(problem) = &check.clock_problem => {
-                format!("{} · {problem}", theme.warn("no"))
-            }
-            (_, _, Some(problem)) => format!(
-                "{} (browser {} has not rendered a real page: {problem})",
-                theme.warn("no"),
-                check.version
-            ),
             _ => format!("{} (checking browser {})", theme.warn("no"), check.version),
         },
         None => theme.muted("unknown"),
@@ -635,10 +624,7 @@ fn describe_status(
         format!("  Network:       {}", display_id(&info.network_id, full)),
         format!("  Fleet:         {}", display_id(&info.fleet_id, full)),
         format!("  Peer:          {}", display_id(&info.peer_id, full)),
-        format!(
-            "  Complete:      {}",
-            complete_line(info.browser.as_ref(), theme)
-        ),
+        format!("  Complete:      {}", complete_line(info, theme)),
         format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
@@ -1014,7 +1000,8 @@ pub async fn status(
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
         "chunks": status.as_ref().map(|s| s.chunks),
-        "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
+        "complete": status.as_ref().map(StatusInfo::is_complete),
+        "lock": status.as_ref().and_then(StatusInfo::effective_lock),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
@@ -1370,12 +1357,14 @@ mod tests {
                 allow_no_sandbox: false,
                 clock_problem: None,
                 clock_difference: None,
+                lock: None,
             }),
             solo: Some(false),
             moving: None,
             damaged_files: vec![],
             connections,
             uptime: None,
+            lock: None,
         }
     }
 
@@ -1446,20 +1435,27 @@ mod tests {
             available_bytes: 512 << 20,
             enough: false,
         });
-        let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
-        info.browser.as_mut().unwrap().clock_problem = Some(problem.into());
+        let lock = owc_control::PeerLock::wrong_clock(Some(
+            "This computer's clock is 26 hours ahead.".into(),
+        ));
+        let problem = lock.refusal();
+        info.browser.as_mut().unwrap().clock_problem = Some(problem.clone());
+        info.browser.as_mut().unwrap().lock = Some(lock.clone());
+        info.lock = Some(lock);
         let text = describe_status(&info, None, false, &Theme::plain());
         for message in [
             "Complete:      no",
-            "chrome-headless-shell rendered https://www.wikipedia.org/",
-            problem,
+            problem.as_str(),
             "waiting for memory (768 MiB needed, 512 MiB offered)",
         ] {
             assert_eq!(text.matches(message).count(), 1, "{text}");
         }
         info.browser.as_mut().unwrap().clock_problem = None;
+        info.browser.as_mut().unwrap().lock = None;
+        info.lock = None;
         let text = describe_status(&info, None, false, &Theme::plain());
         assert!(text.contains("Complete:      yes"));
+        assert!(text.contains("chrome-headless-shell rendered https://www.wikipedia.org/"));
         assert!(text.contains("waiting for memory"));
     }
 

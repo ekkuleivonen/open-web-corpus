@@ -130,7 +130,7 @@ class OneWrongClock(BoardWorld):
 class ClockCheck(WorldTest):
     world = OneWrongClock(peers=0, open_peers=3, auto_start=False)
 
-    problem = "This computer's clock is 26 hours ahead. Set it to the right time."
+    problem = "Wrong clock. This computer's clock is 26 hours ahead. Set the right time or time zone."
 
     def start(self, peers):
         world = self.world

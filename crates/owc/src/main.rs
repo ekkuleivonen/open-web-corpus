@@ -1134,17 +1134,17 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .to_owned(),
         )),
         Command::Browser { command } => match command {
-            BrowserCommand::Install => owc_browser::Browsers::new(&data)
-                .install()
-                .await
-                .map(|folder| {
-                    Some(format!(
-                        "Browser {} is installed in {}",
-                        owc_browser::pin().version,
-                        folder.display()
-                    ))
-                })
-                .map_err(|error| format!("{error:#}")),
+            BrowserCommand::Install => {
+                let folder = owc_browser::Browsers::new(&data)
+                    .reinstall()
+                    .await
+                    .map_err(|error| format!("{error:#}"))?;
+                Ok(Some(format!(
+                    "Browser {} is installed in {}",
+                    owc_browser::pin().version,
+                    folder.display()
+                )))
+            }
             BrowserCommand::AllowWithoutSandbox | BrowserCommand::RequireSandbox => {
                 let allow = matches!(command, BrowserCommand::AllowWithoutSandbox);
                 match Client::connect(&peer_dir).await {
