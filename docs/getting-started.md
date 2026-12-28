@@ -136,7 +136,7 @@ A peer in the default folder (`~/.local/share/owc`) installs a [boot service](ru
 Solo mode lets you start without networking, and moves cleanly into a shared network whenever you’re ready:
 
 - **Join an existing network:** if someone has sent you an invitation, choose **Join a network** in the desktop status bar or run `owc join`. [Your saved pages and views come along](running-a-peer.md#move-to-another-network).
-- **Start a network and invite someone:** in the desktop app, open **Network → Invite someone → Copy invitation** (it asks for a network name first). From the CLI, promote your solo peer in place and create an invitation:
+- **Start a network and invite someone:** in the desktop app, open **Network → Invite someone → Copy invitation** (choose the network’s name there first). From the CLI, promote your solo peer in place and create an invitation:
   ```sh
   owc network create --name 'My network'
   owc fleet backup my-fleet.key

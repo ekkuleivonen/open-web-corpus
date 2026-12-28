@@ -145,6 +145,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             connections: Default::default(),
             uptime: None,
             lock: None,
+            can_rename: false,
             disk_full: false,
         })
     );

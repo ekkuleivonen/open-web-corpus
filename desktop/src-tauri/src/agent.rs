@@ -576,6 +576,7 @@ mod tests {
             connections: Default::default(),
             uptime: None,
             lock: None,
+            can_rename: false,
             disk_full: false,
         })
     }

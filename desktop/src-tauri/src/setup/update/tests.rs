@@ -438,6 +438,7 @@ async fn a_computer_on_its_own_adds_resets_and_adds_back_another_over_ssh() {
 
     let review = pair.review().await;
     assert_eq!(review["direction"], "here");
+    assert!(review["suggestedName"].is_null());
     assert!(pair.add(&review, &[]).await.status.success());
     let back = pair.status(there).await;
     assert_ne!(back.peer_id, other.peer_id);
@@ -556,9 +557,15 @@ fi
 exit "$rc""#,
     );
 
-    let review = pair.review().await;
+    let mut review = pair.review().await;
+    assert_eq!(review["suggestedName"], "Home");
+    review["networkName"] = "Nordic news".into();
     let added = pair.add(&review, &[]).await;
     assert!(added.status.success(), "{added:?}");
+    for computer in [laptop, &pair.there()] {
+        let name = pair.status(computer).await.name;
+        assert_eq!(name.as_deref(), Some("Nordic news"));
+    }
     let stdout = String::from_utf8_lossy(&added.stdout);
     assert!(
         stdout.contains("\"step\":\"notice\"")

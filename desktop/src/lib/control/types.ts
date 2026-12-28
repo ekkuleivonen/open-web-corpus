@@ -85,6 +85,7 @@ export type PeerStatus = {
   fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
   solo?: boolean;
+  canRename?: boolean;
   moving?: MoveStatus | null;
 };
 

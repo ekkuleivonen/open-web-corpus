@@ -1,14 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Mail } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 import { inviting } from "@/app/session";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { NetworkName } from "@/features/network/network-name";
-import { Problem, Shell } from "@/features/computers/parts";
+import { Problem, Row, Shell } from "@/features/computers/parts";
 import { useChangeConnection } from "@/features/network/queries";
-import { control } from "@/lib/control";
-import { useStore } from "@/lib/store";
+import { peerKeys } from "@/features/peer/queries";
+import { control, type PeerStatus } from "@/lib/control";
+import { createStore, useStore } from "@/lib/store";
+import { networkLabel } from "@/lib/text";
 
 export function InviteSomeone() {
   return (
@@ -19,92 +21,98 @@ export function InviteSomeone() {
   );
 }
 
-export function InviteDialog({ alone, generation }: { alone: boolean; generation: number }) {
-  if (!useStore(inviting)) return null;
-  return alone ? <NameNetwork generation={generation} /> : <Invitation />;
+type Props = { peer: PeerStatus; network: string; generation: number };
+
+export function InviteDialog(props: Props) {
+  return useStore(inviting) ? <Invite {...props} /> : null;
 }
 
-const close = () => inviting.set(false);
+const copied = createStore(false);
 
-function NameNetwork({ generation }: { generation: number }) {
+function close() {
+  inviting.set(false);
+  copied.set(false);
+}
+
+async function copyWhenReady(invitation: Promise<string>) {
+  const text = invitation.then((ticket) => new Blob([ticket], { type: "text/plain" }));
+  const written = navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(
+    () => true,
+    () => false,
+  );
+  await invitation;
+  if (!(await written)) throw new Error("Couldn’t copy the invitation. Try again.");
+}
+
+function Invite({ peer, network, generation }: Props) {
+  const client = useQueryClient();
+  const change = useChangeConnection();
+  const done = useStore(copied);
+  const named = !peer.solo && network !== peer.networkId.slice(0, 12);
+  const editable = Boolean(peer.solo || peer.canRename);
   const suggestion = useQuery({
     queryKey: ["suggested-network-name"],
     queryFn: control.suggestedNetworkName,
+    enabled: editable && !named,
     networkMode: "always",
     retry: false,
   });
-  const [edited, setName] = useState<string>();
-  const name = edited ?? suggestion.data ?? "";
-  const change = useChangeConnection();
-  function start() {
-    change.mutate(async () => {
+  const [edited, setEdited] = useState<string>();
+  const name = edited ?? (named ? network : suggestion.data) ?? "";
+  async function invitation() {
+    if (peer.solo) {
       const input = { source: { create: name.trim() } };
-      const review = await control.reviewSetup(input);
-      return control.finishSetup(input, review.fingerprint, {}, false, generation);
-    });
+      await change.mutateAsync(async () => {
+        const review = await control.reviewSetup(input);
+        return control.finishSetup(input, review.fingerprint, {}, false, generation);
+      });
+    }
+    return control.networkInvitation(peer.canRename ? name.trim() : null);
   }
+  const copy = useMutation({
+    networkMode: "always",
+    meta: { inlineError: true },
+    mutationFn: () => copyWhenReady(invitation()),
+    onSuccess: () => copied.set(true),
+    onSettled: () => client.invalidateQueries({ queryKey: peerKeys.status }),
+  });
   return (
     <Shell title="Invite someone" close={close}>
       <form
         className="space-y-3 text-[13px]"
         onSubmit={(event) => {
           event.preventDefault();
-          if (name.trim()) start();
+          if (!copy.isPending && (!editable || name.trim())) copy.mutate();
         }}
       >
-        <NetworkName name={name} setName={setName} />
-        <Problem error={change.error} />
+        {editable ? (
+          <NetworkName
+            name={name}
+            setName={(next) => {
+              setEdited(next);
+              copied.set(false);
+            }}
+          />
+        ) : (
+          <dl>
+            <Row label="Network name">{networkLabel(network, peer.networkId)}</Row>
+          </dl>
+        )}
+        <p>
+          Anyone with the invitation can join and invite others. They can store and search your pages. You can’t take an
+          invitation back.
+        </p>
+        <Problem error={copy.error} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close}>
-            Cancel
+            {done ? "Done" : "Cancel"}
           </Button>
-          <Button variant="outline" disabled={!name.trim() || change.isPending}>
-            {change.isPending ? "Getting ready…" : "Continue"}
+          <Button variant="outline" disabled={copy.isPending || (editable && !name.trim())}>
+            <Copy />
+            {copy.isPending ? "Getting it ready…" : done ? "Copied" : "Copy invitation"}
           </Button>
         </DialogFooter>
       </form>
-    </Shell>
-  );
-}
-
-function Invitation() {
-  const [ticket, setTicket] = useState("");
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-  async function prepare() {
-    setError("");
-    try {
-      setTicket(await control.networkInvitation());
-    } catch {
-      setError("Couldn’t get an invitation. Try again.");
-    }
-  }
-  const start = useEffectEvent(() => void prepare());
-  useEffect(() => start(), []);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(ticket);
-      setCopied(true);
-    } catch {
-      setError("Couldn’t copy the invitation. Try again.");
-    }
-  }
-  return (
-    <Shell title="Invite someone" close={close}>
-      <p className="text-[13px]">
-        Anyone with the invitation can join and invite others. They can store and search your pages. You can’t take an
-        invitation back.
-      </p>
-      <Problem error={error} />
-      <DialogFooter>
-        <Button variant="outline" onClick={close}>
-          {copied ? "Done" : "Cancel"}
-        </Button>
-        <Button variant="outline" disabled={!ticket && !error} onClick={() => void (ticket ? copy() : prepare())}>
-          <Copy />
-          {copied ? "Copied" : ticket ? "Copy invitation" : error ? "Try again" : "Getting it ready…"}
-        </Button>
-      </DialogFooter>
     </Shell>
   );
 }

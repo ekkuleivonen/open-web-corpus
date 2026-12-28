@@ -360,7 +360,13 @@ enum NetworkCommand {
     #[command(
         about = "Print a network invitation for someone else's fleet. Never includes your fleet secret"
     )]
-    Invite,
+    Invite {
+        #[arg(
+            long,
+            help = "Change the network's name first. Refused once someone has joined"
+        )]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -700,9 +706,9 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     let data = resolve_data_dir(cli.data)?;
     let peer_dir = peer_dir(&data);
     let client_error = |error| format_client_error(error, data_flag.as_deref());
-    let invite = async || {
+    let invite = async |name: Option<String>| {
         timeout(PROBE_TIMEOUT, async {
-            Client::connect(&peer_dir).await?.invite().await
+            Client::connect(&peer_dir).await?.invite(name).await
         })
         .await
         .map_err(|_| "peer control socket is unresponsive")?
@@ -1026,7 +1032,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     {
                         return Err("Not a current member of this fleet.".into());
                     }
-                    client.invite().await.map_err(client_error)
+                    client.invite(None).await.map_err(client_error)
                 })
                 .await
                 .map_err(|_| "peer control socket is unresponsive")??;
@@ -1071,12 +1077,12 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             NetworkCommand::Create { name, solo, start } => {
                 start.create(&data, data_flag.as_deref(), name, solo).await
             }
-            NetworkCommand::Invite => {
+            NetworkCommand::Invite { name } => {
                 let (saved, _) = Membership::load(&peer_dir)?;
                 if saved.solo {
                     return Err(SOLO_REFUSAL.into());
                 }
-                invite().await.map(Some)
+                invite(name).await.map(Some)
             }
         },
         Command::View { command } => match command {

@@ -390,7 +390,7 @@ async fn two_peer_spa_crawl_renders_and_queries_across_peers() {
     let invite = Client::connect(alpha.path())
         .await
         .unwrap()
-        .invite()
+        .invite(None)
         .await
         .unwrap();
     let beta = RunningPeer::join(&invite).await;

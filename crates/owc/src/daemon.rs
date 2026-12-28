@@ -1045,6 +1045,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     ErrorCode::InvalidRequest,
                     "Not a current member of this network.",
                 )
+            } else if let Some(Err(error)) = request.network_name.map(|name| discovery.rename(name))
+            {
+                Response::error(ErrorCode::InvalidRequest, error)
             } else {
                 Response::invitation(discovery.invite())
             };

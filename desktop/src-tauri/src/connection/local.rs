@@ -428,10 +428,13 @@ pub fn suggested_network_name() -> Option<String> {
 pub async fn network_invitation(
     state: State<'_, Connections>,
     generation: u64,
+    name: Option<String>,
 ) -> Result<String, String> {
     timeout(
         Duration::from_secs(30),
-        state.session(generation)?.call(false, None, Client::invite),
+        state
+            .session(generation)?
+            .call(false, None, |client| client.invite(name)),
     )
     .await
     .map_err(|_| "The peer did not answer. Check the connection and retry.")?
@@ -596,7 +599,10 @@ mod tests {
         let reviewed = laptop.review(create(), "create").await;
         let first = laptop.finish(create(), reviewed).await;
         let session = laptop.1.active().unwrap();
-        let ticket = session.call(false, None, Client::invite).await.unwrap();
+        let ticket = session
+            .call(false, None, |client| client.invite(None))
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("invitation");
         let invite = ["fleet", "invite", path.to_str().unwrap()];
@@ -842,7 +848,10 @@ mod tests {
         let reviewed = laptop.review(create(), "create").await;
         let first = laptop.finish(create(), reviewed).await;
         let session = laptop.1.active().unwrap();
-        let ticket = session.call(false, None, Client::invite).await.unwrap();
+        let ticket = session
+            .call(false, None, |client| client.invite(None))
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("invitation");
         let invite = ["fleet", "invite", path.to_str().unwrap()];
