@@ -104,7 +104,7 @@ test("a recovery action needs exhausted retries and a fresh failure after SSH, n
   assert.equal(inspectionState({ ...failed, error: Error("busy") }, stop), "failed");
 });
 
-test("the editor can reduce a saved cap above the recommendation and keeps storage persisted", () => {
+test("the editor goes from the recommendation up to the whole computer and keeps storage persisted", () => {
   const { Editor, editedLimits, changes } = loader({
     "@/components/ui/dialog": Object.fromEntries(
       ["", "Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
@@ -112,23 +112,31 @@ test("the editor can reduce a saved cap above the recommendation and keeps stora
   })("@/features/network/contribution");
   const GiB = 2 ** 30;
   const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 45 * GiB };
-  const limits = { memory_bytes: 3 * GiB, disk_bytes: 17 };
+  const maximum = { cpu_millicores: 4000, memory_bytes: 8 * GiB - 5, disk_bytes: 90 * GiB };
+  const limits = { memory_bytes: 3 * GiB, disk_bytes: 100 * GiB };
   const html = renderToStaticMarkup(createElement(Editor, {
-    name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
+    name: "Nordic news", recommended, maximum, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
   }));
   for (const [name, min, max] of [
-    ["cpu_millicores", "0.25", 2],
-    ["memory_bytes", "0.5", 3],
-    ["disk_bytes", "1", 45 * GiB],
+    ["cpu_millicores", "0.25", 4],
+    ["memory_bytes", "0.5", 7.5],
+    ["disk_bytes", "1", 100],
   ]) {
     const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
     assert.match(field, new RegExp(`min="${min}"`));
     assert.match(field, new RegExp(`max="${max}"`));
   }
+  assert.match(html, /Recommended 2 · Up to 4 cores/);
+  assert.match(html, /It isn’t a cap/);
   const draft = new FormData();
-  draft.set("memory_bytes", "2");
-  draft.set("disk_bytes", "17");
-  assert.deepEqual(editedLimits(draft, recommended, limits), { memory_bytes: 2 * GiB, disk_bytes: 17 });
+  draft.set("cpu_millicores", "4");
+  draft.set("memory_bytes", "7.5");
+  draft.set("disk_bytes", "90");
+  assert.deepEqual(editedLimits(draft, recommended, limits), {
+    cpu_millicores: 4000,
+    memory_bytes: 7.5 * GiB,
+    disk_bytes: 90 * GiB,
+  });
   const restored = new FormData();
   restored.set("cpu_millicores", "2");
   restored.set("memory_bytes", "2");

@@ -485,6 +485,7 @@ impl RunningPeer {
         let measured = Capacity::measure(&self.dir);
         let stored_bytes = self.used();
         let recommended = measured.recommended(stored_bytes);
+        let maximum = measured.maximum(stored_bytes);
         let (profile, limits) = self.fleets.while_member(peer, || {
             let mut limits = self.settings.read().map_err(|_| SETTINGS)?;
             match operation {
@@ -503,7 +504,13 @@ impl RunningPeer {
                     memory_bytes,
                     disk_bytes,
                 } => {
-                    limits.edit(&recommended, cpu_millicores, memory_bytes, disk_bytes)?;
+                    limits.edit(
+                        recommended.disk_bytes,
+                        &maximum,
+                        cpu_millicores,
+                        memory_bytes,
+                        disk_bytes,
+                    )?;
                     self.save_limits(&limits)?;
                 }
                 Operation::Leave => {

@@ -10,31 +10,32 @@ use owc_control::{
     fleet::{Amounts, Limit},
 };
 use owc_fetcher::address::is_public;
-pub(crate) use owc_sql::resources::disk;
-use owc_sql::resources::memory;
+use owc_sql::resources::{self, Memory, memory};
 use serde::{Deserialize, Serialize};
+
+use crate::display::{format_bytes, format_cpu_millicores};
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the CPU contribution (1,000 millicores per core)")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "The CPU to offer (1,000 millicores per core), up to all of it. Half by default")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_millicores: Option<u64>,
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the memory contribution in bytes")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "The memory to offer in bytes, up to all of it. Half of what is free by default")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the storage contribution in bytes")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "The storage to offer in bytes, up to all the free space. Half of it by default")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
 }
 
 impl Limits {
     pub fn recommended(data: &Path) -> Contribution {
-        let dir = data
-            .ancestors()
-            .find(|p| p.exists())
-            .unwrap_or(Path::new("."));
-        Capacity::measure(dir).recommended(0)
+        Capacity::near(data).recommended(0)
+    }
+
+    pub fn maximum(data: &Path) -> Amounts {
+        Capacity::near(data).maximum(0)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -59,48 +60,74 @@ impl Limits {
         }
     }
 
+    pub fn check(&self, maximum: &Amounts, saved: &Self) -> Result<(), String> {
+        for (name, value, saved, max, format) in [
+            (
+                "CPU",
+                self.cpu_millicores,
+                saved.cpu_millicores,
+                maximum.cpu_millicores,
+                format_cpu_millicores as fn(u64) -> String,
+            ),
+            (
+                "Memory",
+                self.memory_bytes,
+                saved.memory_bytes,
+                maximum.memory_bytes,
+                |n| format!("{} ({n} bytes)", format_bytes(n)),
+            ),
+            (
+                "Storage",
+                self.disk_bytes,
+                saved.disk_bytes,
+                maximum.disk_bytes,
+                |n| format!("{} ({n} bytes)", format_bytes(n)),
+            ),
+        ] {
+            if value <= saved {
+                continue;
+            }
+            let Some(max) = max else {
+                return Err(format!("{name} could not be measured on this computer."));
+            };
+            if value > Some(max) {
+                return Err(format!(
+                    "{name} can be at most {} on this computer.",
+                    format(max)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn edit(
         &mut self,
-        recommended: &Contribution,
+        recommended_storage: Option<u64>,
+        maximum: &Amounts,
         cpu: Limit,
         memory: Limit,
         storage: Limit,
     ) -> Result<(), String> {
-        for (name, limit) in [("CPU", cpu), ("Memory", memory), ("Storage", storage)] {
-            if matches!(limit, Limit::At(0)) {
-                return Err(format!("{name} must be greater than zero."));
-            }
-        }
-        for (field, limit, max, persist_recommended) in [
-            (
-                &mut self.cpu_millicores,
-                cpu,
-                recommended.cpu_millicores,
-                false,
-            ),
-            (
-                &mut self.memory_bytes,
-                memory,
-                recommended.memory_bytes,
-                false,
-            ),
-            (&mut self.disk_bytes, storage, recommended.disk_bytes, true),
+        let mut next = self.clone();
+        for (name, field, limit) in [
+            ("CPU", &mut next.cpu_millicores, cpu),
+            ("Memory", &mut next.memory_bytes, memory),
+            ("Storage", &mut next.disk_bytes, storage),
         ] {
             *field = match limit {
                 Limit::Keep => continue,
-                Limit::Recommended if persist_recommended => {
-                    let Some(value) = max.filter(|n| *n > 0) else {
-                        return Err("Could not measure a storage recommendation.".into());
-                    };
-                    Some(value)
-                }
+                Limit::Recommended if name == "Storage" => Some(
+                    recommended_storage
+                        .filter(|n| *n > 0)
+                        .ok_or("Could not measure a storage recommendation.")?,
+                ),
                 Limit::Recommended => None,
-                Limit::At(value) if max.max(*field).is_some_and(|max| value <= max) => Some(value),
-                Limit::At(_) => {
-                    return Err("That limit is too high. Check the peer’s current limits and recommendations.".into());
-                }
+                Limit::At(0) => return Err(format!("{name} must be greater than zero.")),
+                Limit::At(value) => Some(value),
             };
         }
+        next.check(maximum, self)?;
+        *self = next;
         Ok(())
     }
 
@@ -109,14 +136,10 @@ impl Limits {
         self
     }
 
-    fn share_of(&self, available: Option<u64>) -> u64 {
-        self.memory_bytes
-            .unwrap_or(u64::MAX)
-            .min(available.map_or(u64::MAX, |n| n / 2))
-    }
-
     pub fn memory_allowance(&self) -> u64 {
-        self.share_of(memory())
+        offered(memory().map(|m| m.available), self.memory_bytes)
+            .or(self.memory_bytes)
+            .unwrap_or(u64::MAX)
     }
 
     pub fn fits_in_memory(&self, bytes: u64) -> bool {
@@ -124,7 +147,7 @@ impl Limits {
     }
 
     pub fn space(&self, dir: &Path) -> Option<u64> {
-        disk(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
+        disk(dir).map(|free| free.min(self.disk_bytes.unwrap_or(u64::MAX)))
     }
 
     pub fn read(dir: &Path) -> Result<Self, String> {
@@ -200,6 +223,24 @@ impl Settings {
     }
 }
 
+fn offered(available: Option<u64>, saved: Option<u64>) -> Option<u64> {
+    available.map(|n| saved.map_or(n / 2, |saved| saved.min(n)))
+}
+
+const KEPT_FREE: u64 = 256 << 20;
+const LEAST_TO_STORE: u64 = 1 << 20;
+
+pub(crate) fn disk(dir: &Path) -> Option<u64> {
+    resources::disk(dir).map(usable)
+}
+
+fn usable(free: u64) -> u64 {
+    match free.saturating_sub(KEPT_FREE) {
+        ..LEAST_TO_STORE => 0,
+        usable => usable,
+    }
+}
+
 fn round_storage(bytes: u64) -> u64 {
     const GIB: u64 = 1 << 30;
     if bytes >= GIB {
@@ -216,7 +257,7 @@ fn disk_size(dir: &Path) -> Option<u64> {
 
 pub(crate) struct Capacity {
     cpu: Option<u64>,
-    memory: Option<u64>,
+    memory: Option<Memory>,
     disk: Option<u64>,
     disk_total: Option<u64>,
 }
@@ -226,10 +267,22 @@ impl Capacity {
     pub fn controlled(cpu: u64, memory: u64) -> Self {
         Self {
             cpu: Some(cpu),
-            memory: Some(memory),
+            memory: Some(Memory {
+                available: memory,
+                total: memory,
+            }),
             disk: Some(4 << 30),
             disk_total: Some(8 << 30),
         }
+    }
+
+    fn near(data: &Path) -> Self {
+        let dir = data.ancestors().find(|p| p.exists());
+        Self::measure(dir.unwrap_or(Path::new(".")))
+    }
+
+    fn free_memory(&self) -> Option<u64> {
+        self.memory.map(|memory| memory.available)
     }
 
     pub fn measure(dir: &Path) -> Self {
@@ -248,8 +301,8 @@ impl Capacity {
 
     pub(crate) fn recommended(&self, stored_bytes: u64) -> Contribution {
         Contribution {
-            cpu_millicores: self.cpu.map(|n| n / 2),
-            memory_bytes: self.memory.map(|n| n / 2),
+            cpu_millicores: offered(self.cpu, None),
+            memory_bytes: offered(self.free_memory(), None),
             disk_bytes: self.storage_recommendation(stored_bytes),
             inbound_bytes_per_second: None,
             outbound_bytes_per_second: None,
@@ -257,13 +310,21 @@ impl Capacity {
         }
     }
 
+    pub(crate) fn maximum(&self, stored_bytes: u64) -> Amounts {
+        Amounts {
+            cpu_millicores: self.cpu,
+            memory_bytes: self.memory.map(|memory| memory.total),
+            disk_bytes: self.disk.map(|free| free.saturating_add(stored_bytes)),
+        }
+    }
+
     pub fn check(&self, contribution: &Contribution) -> Result<(), String> {
-        for (name, available, offered, least) in [
-            ("CPU", self.cpu, contribution.cpu_millicores, 1),
-            ("memory", self.memory, contribution.memory_bytes, 1),
-            ("storage", self.disk, contribution.disk_bytes, 0),
+        for (name, available, offered) in [
+            ("CPU", self.cpu, contribution.cpu_millicores),
+            ("memory", self.free_memory(), contribution.memory_bytes),
+            ("storage", self.disk, contribution.disk_bytes),
         ] {
-            if available.is_none_or(|n| n / 2 == 0) || offered.is_none_or(|n| n < least) {
+            if available.is_none() || offered.is_none_or(|n| n == 0) {
                 return Err(format!(
                     "cannot measure enough {name} for a positive contribution"
                 ));
@@ -273,16 +334,15 @@ impl Capacity {
     }
 
     pub(crate) fn readings(&self) -> (Amounts, Amounts) {
-        let (cpu_millicores, idle, memory_bytes) = owc_sql::resources::host();
+        let idle = owc_sql::resources::idle_cpu();
         (
             Amounts {
-                cpu_millicores,
-                memory_bytes,
                 disk_bytes: self.disk_total,
+                ..self.maximum(0)
             },
             Amounts {
                 cpu_millicores: idle.zip(self.cpu).map(|(idle, allowed)| idle.min(allowed)),
-                memory_bytes: self.memory,
+                memory_bytes: self.free_memory(),
                 disk_bytes: self.disk,
             },
         )
@@ -294,14 +354,10 @@ impl Capacity {
         storage_baseline: Option<u64>,
         ip_country: Option<String>,
     ) -> Contribution {
-        fn share(available: Option<u64>, cap: Option<u64>) -> Option<u64> {
-            available.map(|n| (n / 2).min(cap.unwrap_or(u64::MAX)))
-        }
-        let disk_bytes = limits.disk_bytes.or(storage_baseline);
         Contribution {
-            cpu_millicores: share(self.cpu, limits.cpu_millicores),
-            memory_bytes: share(self.memory, limits.memory_bytes),
-            disk_bytes,
+            cpu_millicores: offered(self.cpu, limits.cpu_millicores),
+            memory_bytes: offered(self.free_memory(), limits.memory_bytes),
+            disk_bytes: limits.disk_bytes.or(storage_baseline),
             inbound_bytes_per_second: None,
             outbound_bytes_per_second: None,
             ip_country,
@@ -357,7 +413,12 @@ mod tests {
                 let mut capacity = Capacity::controlled(1000, 1024);
                 match name {
                     "CPU" => capacity.cpu = value,
-                    "memory" => capacity.memory = value,
+                    "memory" => {
+                        capacity.memory = value.map(|available| Memory {
+                            available,
+                            total: 1024,
+                        });
+                    }
                     _ => capacity.disk = value,
                 }
                 let contribution = capacity.contribution(
@@ -370,34 +431,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lowering_a_saved_limit_can_exceed_the_recommendation_and_storage_stays_total() {
-        let gib = 1 << 30;
-        let capacity = Capacity {
+    fn server() -> Capacity {
+        Capacity {
             cpu: Some(4000),
-            memory: Some(4 * gib),
-            disk: Some(40 * gib),
-            disk_total: Some(200 * gib),
+            memory: Some(Memory {
+                available: 4 << 30,
+                total: 8 << 30,
+            }),
+            disk: Some(40 << 30),
+            disk_total: Some(200 << 30),
+        }
+    }
+
+    #[test]
+    fn edits_go_up_to_the_whole_computer_and_a_saved_amount_above_it_can_be_lowered() {
+        let gib = 1 << 30;
+        let maximum = server().maximum(50 * gib);
+        let edit = |limits: &mut Limits, cpu, memory, disk| {
+            limits.edit(Some(45 * gib), &maximum, cpu, memory, disk)
         };
-        let mut limits = Limits {
-            memory_bytes: Some(3 * gib),
-            disk_bytes: Some(60 * gib),
+        let mut limits = Limits::default();
+        edit(
+            &mut limits,
+            Limit::At(4000),
+            Limit::At(8 * gib),
+            Limit::At(90 * gib),
+        )
+        .unwrap();
+        let everything = limits.clone();
+        for (cpu, memory, disk, message) in [
+            (Limit::At(4001), Limit::Keep, Limit::Keep, "at most 4 cores"),
+            (
+                Limit::Keep,
+                Limit::At(8 * gib + 1),
+                Limit::Keep,
+                "at most 8 GiB (8589934592 bytes)",
+            ),
+            (
+                Limit::At(1),
+                Limit::Keep,
+                Limit::At(90 * gib + 1),
+                "at most 90 GiB",
+            ),
+        ] {
+            let error = edit(&mut limits, cpu, memory, disk).unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert!(limits == everything);
+        }
+        limits.disk_bytes = Some(120 * gib);
+        edit(&mut limits, Limit::Keep, Limit::Keep, Limit::At(100 * gib)).unwrap();
+        assert_eq!(limits.disk_bytes, Some(100 * gib));
+        let restore = Limit::Recommended;
+        edit(&mut limits, restore, restore, restore).unwrap();
+        assert_eq!(limits.cpu_millicores, None);
+        assert_eq!(limits.memory_bytes, None);
+        assert_eq!(limits.disk_bytes, Some(45 * gib));
+    }
+
+    #[test]
+    fn a_saved_disk_amount_is_not_halved_when_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = disk(dir.path()).unwrap();
+        let limits = Limits {
+            disk_bytes: Some(free / 4 * 3),
             ..Limits::default()
         };
-        let stored = 50 * gib;
-        let recommended = capacity.recommended(stored);
-        assert_eq!(recommended.disk_bytes, Some(45 * gib));
-        let edit = |limits: &mut Limits, memory, disk| {
-            limits.edit(&recommended, Limit::Keep, memory, disk)
+        assert_eq!(limits.space(dir.path()), Some(free / 4 * 3));
+        let limits = Limits {
+            disk_bytes: Some(u64::MAX),
+            ..Limits::default()
         };
-        edit(&mut limits, Limit::At(5 * gib / 2), Limit::At(55 * gib)).unwrap();
-        assert_eq!(limits.memory_bytes, Some(5 * gib / 2));
-        assert_eq!(limits.disk_bytes, Some(55 * gib));
-        let actual = capacity.contribution(&limits, capacity.storage_recommendation(stored), None);
-        assert_eq!(actual.memory_bytes, Some(2 * gib));
-        assert_eq!(actual.disk_bytes, Some(55 * gib));
-        assert!(edit(&mut limits, Limit::At(3 * gib), Limit::Keep).is_err());
-        assert!(edit(&mut limits, Limit::Keep, Limit::At(55 * gib + 1)).is_err());
+        assert!(limits.space(dir.path()).unwrap() <= disk_size(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn the_last_free_space_is_kept_for_finishing_what_is_stored() {
+        let mib = 1 << 20;
+        for (free, left) in [
+            (0, 0),
+            (256 * mib, 0),
+            (257 * mib - 1, 0),
+            (257 * mib, mib),
+            (1024 * mib, 768 * mib),
+        ] {
+            assert_eq!(usable(free), left);
+        }
     }
 
     #[test]
@@ -416,80 +534,43 @@ mod tests {
     }
 
     #[test]
-    fn storage_edit_ceiling_stays_constant_as_data_is_stored_and_restore_persists_storage() {
+    fn half_is_offered_until_an_amount_is_saved_and_never_more_than_is_free() {
         let gib = 1 << 30;
-        let capacity = Capacity {
-            cpu: Some(4000),
-            memory: Some(4 * gib),
-            disk: Some(40 * gib),
-            disk_total: Some(200 * gib),
-        };
-        let stored = 50 * gib;
-        let recommended = capacity.recommended(stored);
-        let mut limits = Limits {
-            disk_bytes: Some(30 * gib),
-            ..Limits::default()
-        };
-        assert!(
-            limits
-                .edit(
-                    &recommended,
-                    Limit::Keep,
-                    Limit::Keep,
-                    Limit::At(45 * gib + 1)
-                )
-                .is_err()
-        );
-        limits
-            .edit(&recommended, Limit::Keep, Limit::Keep, Limit::At(45 * gib))
-            .unwrap();
-        assert_eq!(limits.disk_bytes, Some(45 * gib));
-        limits
-            .edit(&recommended, Limit::Keep, Limit::Keep, Limit::Recommended)
-            .unwrap();
-        assert_eq!(limits.disk_bytes, Some(45 * gib));
+        let baseline = server().storage_recommendation(0);
+        let default = server().contribution(&Limits::default(), baseline, Some("FI".into()));
+        assert_eq!(default.cpu_millicores, Some(2000));
+        assert_eq!(default.memory_bytes, Some(2 * gib));
+        assert_eq!(default.disk_bytes, Some(20 * gib));
+        assert_eq!(default.ip_country.as_deref(), Some("FI"));
+        for (saved, offered) in [
+            ((500, 1), (500, 1)),
+            ((3000, 3 * gib), (3000, 3 * gib)),
+            ((4000, 8 * gib), (4000, 4 * gib)),
+        ] {
+            let limits = Limits {
+                cpu_millicores: Some(saved.0),
+                memory_bytes: Some(saved.1),
+                disk_bytes: Some(39 * gib),
+            };
+            let contribution = server().contribution(&limits, baseline, None);
+            assert_eq!(contribution.cpu_millicores, Some(offered.0));
+            assert_eq!(contribution.memory_bytes, Some(offered.1));
+            assert_eq!(contribution.disk_bytes, Some(39 * gib));
+        }
     }
 
     #[test]
-    fn persisted_disk_bytes_is_reported_unchanged_while_cpu_and_memory_stay_capped() {
+    fn a_full_disk_does_not_stop_a_peer_with_saved_storage_from_starting() {
         let capacity = Capacity {
-            cpu: Some(8000),
-            memory: Some(16 << 30),
-            disk: Some(300 << 30),
-            disk_total: Some(640 << 30),
+            disk: Some(0),
+            ..server()
         };
-        let baseline = capacity.storage_recommendation(0);
-        let default = capacity.contribution(&Limits::default(), baseline, Some("FI".into()));
-        assert_eq!(default.cpu_millicores, Some(4000));
-        assert_eq!(default.memory_bytes, Some(8 << 30));
-        assert_eq!(default.disk_bytes, Some(150 << 30));
-        assert_eq!(default.ip_country.as_deref(), Some("FI"));
-        let limits = serde_json::from_str(
-            r#"{"cpu_millicores":500,"memory_bytes":1,"disk_bytes":999999999999}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            capacity.contribution(&limits, baseline, None),
-            Contribution {
-                cpu_millicores: Some(500),
-                memory_bytes: Some(1),
-                disk_bytes: Some(999_999_999_999),
-                ..Default::default()
-            }
-        );
-        let high = serde_json::from_str(
-            r#"{"cpu_millicores":999999,"memory_bytes":999999999999,"disk_bytes":999999999999}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            capacity.contribution(&high, baseline, None),
-            Contribution {
-                cpu_millicores: Some(4000),
-                memory_bytes: Some(8 << 30),
-                disk_bytes: Some(999_999_999_999),
-                ..Default::default()
-            }
-        );
+        let limits = Limits {
+            disk_bytes: Some(20 << 30),
+            ..Limits::default()
+        };
+        let offered = capacity.contribution(&limits, capacity.storage_recommendation(0), None);
+        capacity.check(&offered).unwrap();
     }
 
     #[test]

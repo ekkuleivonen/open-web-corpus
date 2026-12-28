@@ -331,6 +331,7 @@ impl Discovery {
             chunks: self.running_peer.chunk_health(),
             lock: self.running_peer.peer_lock(),
             can_rename: self.can_rename(),
+            disk_full: self.running_peer.disk_full(),
         }
     }
 

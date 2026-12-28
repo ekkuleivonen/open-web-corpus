@@ -1258,7 +1258,7 @@ async fn setup_persists_storage_contribution_and_status_matches_board() {
 }
 
 #[tokio::test]
-async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_missing() {
+async fn reviewed_setup_keeps_an_amount_above_half_and_rejects_more_than_the_computer_has() {
     let a = Computer(short_dir());
     let review = a
         .command(&["network", "create", "--review", "--name", "Reviewed net"])
@@ -1267,7 +1267,7 @@ async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_mi
     let preview: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
     let fingerprint = preview["fingerprint"].as_str().unwrap();
     let recommended = preview["recommended"]["disk_bytes"].as_u64().unwrap();
-    let too_high = (recommended + (1 << 30)).to_string();
+    let too_high = u64::MAX.to_string();
 
     let missing = a
         .command(&[
@@ -1300,7 +1300,7 @@ async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_mi
         .await;
     assert!(!excessive.status.success());
     assert!(
-        String::from_utf8_lossy(&excessive.stderr).contains("review"),
+        String::from_utf8_lossy(&excessive.stderr).contains("Storage can be at most"),
         "{excessive:?}"
     );
     assert!(!peer_dir(a.0.path()).exists());
@@ -1320,11 +1320,7 @@ async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_mi
     assert!(!cli_excessive.status.success());
     assert!(!peer_dir(a.0.path()).exists());
 
-    let reviewed_storage = if recommended >= 2 << 30 {
-        recommended - (1 << 30)
-    } else {
-        (recommended / 2).max(1)
-    };
+    let reviewed_storage = recommended / 2 * 3;
     let reviewed_arg = reviewed_storage.to_string();
     let created = a
         .command(&[
@@ -1923,10 +1919,7 @@ async fn replace_with_excessive_storage_keeps_existing_peer_intact() {
         ])
         .await;
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("storage limit exceeds the recommended contribution")
-    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Storage can be at most"));
     assert!(peer_dir(computer.0.path()).exists());
     assert_eq!(
         fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap(),

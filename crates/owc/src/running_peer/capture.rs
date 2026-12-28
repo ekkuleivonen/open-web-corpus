@@ -53,6 +53,10 @@ impl RunningPeer {
             .is_ok_and(|limits| limits.fits_in_memory(bytes))
     }
 
+    pub(crate) fn disk_full(&self) -> bool {
+        crate::contribution::disk(&self.dir) == Some(0)
+    }
+
     pub(super) fn space(&self) -> Option<u64> {
         let limits = self.settings.write_limits().ok()?;
         limits.after_storing(self.used()).space(&self.dir)

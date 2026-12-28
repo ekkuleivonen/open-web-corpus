@@ -528,7 +528,7 @@ mod tests {
         let mut too_high = Confirmation {
             fingerprint: reviewed.fingerprint.clone(),
             limits: Limits {
-                disk_bytes: Some(recommended + (1 << 30)),
+                disk_bytes: Some(u64::MAX),
                 ..reviewed.limits
             },
             replace: reviewed.replace,
@@ -565,11 +565,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let agreed = if recommended >= 2 << 30 {
-            recommended - (1 << 30)
-        } else {
-            (recommended / 2).max(1)
-        };
+        let agreed = recommended / 2 * 3;
         reviewed.limits.disk_bytes = Some(agreed);
         let peer = computer.finish(create(), reviewed).await;
         let session = computer.1.active().unwrap();

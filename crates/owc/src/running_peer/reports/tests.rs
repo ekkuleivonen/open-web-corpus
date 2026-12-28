@@ -1438,6 +1438,25 @@ async fn an_unchecked_clock_cannot_push_the_saved_counter_into_the_future() -> R
 }
 
 #[tokio::test]
+async fn a_peer_that_cannot_save_its_counter_posts_once_its_clock_is_checked() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let peer = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let allow = |mode| std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode));
+    allow(0o500)?;
+    if std::fs::write(dir.path().join("root"), b"").is_ok() {
+        return Ok(());
+    }
+    peer.running_peer.post_for_test();
+    assert_eq!(peer.running_peer.board_peers(), 0);
+    peer.running_peer.clock.lock().unwrap().checked(0);
+    peer.running_peer.post_for_test();
+    assert_eq!(peer.running_peer.board_peers(), 1);
+    allow(0o700)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = peer(dir.path(), Network::new(None).unwrap()).await;

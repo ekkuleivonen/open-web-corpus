@@ -695,6 +695,12 @@ fn describe_status(
             format_bytes_opt(info.contribution.disk_bytes)
         ),
     ];
+    if info.disk_full {
+        contribution_lines.push(format!(
+            "  Disk:          {}",
+            theme.warn("full (new pages are not stored until there is space)")
+        ));
+    }
     if let Some(country) = info.contribution.ip_country.as_deref() {
         contribution_lines.push(format!("  IP country:    {country}"));
     }
@@ -1035,6 +1041,7 @@ pub async fn status(
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
+        "diskFull": status.as_ref().map(|s| s.disk_full),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "boardPeers": status.as_ref().map(|s| s.board_peers),
         "contacts": status.as_ref().and_then(|s| s.contacts),
@@ -1395,6 +1402,7 @@ mod tests {
             uptime: None,
             lock: None,
             can_rename: false,
+            disk_full: false,
         }
     }
 
@@ -1488,6 +1496,10 @@ mod tests {
         assert!(text.contains("Complete:      yes"));
         assert!(text.contains("chrome-headless-shell rendered https://www.wikipedia.org/"));
         assert!(text.contains("waiting for memory"));
+        assert!(!text.contains("Disk:"));
+        info.disk_full = true;
+        let text = describe_status(&info, None, false, &Theme::plain());
+        assert!(text.contains("Disk:          full (new pages are not stored"));
     }
 
     #[test]

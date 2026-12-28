@@ -450,13 +450,23 @@ impl RunningPeer {
         Ok(remote)
     }
 
+    pub(crate) fn query_limits(&self) -> Result<QueryLimits, String> {
+        let mut limits = QueryLimits::of_this_machine()?;
+        let allowance = self
+            .settings
+            .read()
+            .map_err(|error| error.to_string())?
+            .memory_allowance();
+        limits.memory = usize::try_from(allowance).unwrap_or(usize::MAX);
+        Ok(limits)
+    }
+
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
         let contribution = self.settings.write_limits()?;
         let contribution = contribution.after_storing(self.used());
-        ensure!(contribution.fits_in_memory(MIN_MEMORY));
-        let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-        limits.memory =
-            limits.memory.min(contribution.memory_allowance() as usize) / stats::CAPACITY;
+        let mut limits = self.query_limits().map_err(anyhow::Error::msg)?;
+        ensure!(limits.memory as u64 >= MIN_MEMORY);
+        limits.memory /= stats::CAPACITY;
         limits.scratch = limits
             .scratch
             .min(contribution.space(&self.dir).unwrap_or(0))

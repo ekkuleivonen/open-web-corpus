@@ -189,6 +189,9 @@ pub struct StatusInfo {
     #[n(26)]
     #[cbor(default)]
     pub can_rename: bool,
+    #[n(27)]
+    #[cbor(default)]
+    pub disk_full: bool,
 }
 
 #[derive(

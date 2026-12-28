@@ -1264,7 +1264,7 @@ async fn run_query(
 ) -> Result<owc_control::QueryReply, String> {
     let input = input.ok_or_else(|| "missing query".to_owned())?;
     let compiled = crate::query::compile_omnibox(&input, limit)?;
-    let limits = QueryLimits::of_this_machine()?;
+    let limits = peer.query_limits()?;
     let deadline = tokio::time::Instant::now() + limits.time;
     crate::query::answer(&compiled, |sql| async move {
         whole_answer(peer, &sql, readers, limits, deadline).await
@@ -1333,7 +1333,7 @@ async fn send_rows(
     readers: &Arc<Readers>,
 ) -> Result<owc_control::QueryStatus, Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
-    let limits = QueryLimits::of_this_machine()?;
+    let limits = peer.query_limits()?;
     let deadline = tokio::time::Instant::now() + limits.time;
     let mut running = peer.sql(&sql, readers, limits).await?;
     loop {

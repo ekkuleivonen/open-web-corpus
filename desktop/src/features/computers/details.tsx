@@ -56,6 +56,10 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
         name={computer.name}
         limits={details.limits}
         recommended={details.recommended}
+        maximum={{
+          ...details.capacity,
+          disk_bytes: details.available.disk_bytes == null ? null : details.available.disk_bytes + details.storedBytes,
+        }}
         storedBytes={details.storedBytes}
         cancel={() => open(null)}
         save={(next) => {

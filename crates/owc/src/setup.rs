@@ -14,7 +14,8 @@ use owc::display::{
 use owc::format::start_command_hint;
 use owc::network::{Joined, Membership, Network};
 use owc_control::{
-    Contribution, MAX_INVITATION_INPUT, check_network_name, check_socket_path, peer_dir,
+    Contribution, MAX_INVITATION_INPUT, check_network_name, check_socket_path, fleet::Amounts,
+    peer_dir,
 };
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -360,12 +361,26 @@ pub(super) fn ask_select(
         .map_err(map_inquire_error)
 }
 
-fn effective_amount(recommended: Option<u64>, limit: Option<u64>) -> Option<u64> {
-    recommended.map(|n| n.min(limit.unwrap_or(u64::MAX)))
+fn entered(
+    n: u64,
+    recommended: Option<u64>,
+    max: Option<u64>,
+    shown: fn(u64) -> String,
+) -> Result<Option<u64>, String> {
+    for known in [recommended, max].into_iter().flatten() {
+        if n == known || (n > known && shown(n) == shown(known)) {
+            return Ok(Some(known));
+        }
+    }
+    match max {
+        Some(max) if n > max => Err(shown(max)),
+        _ => Ok(Some(n)),
+    }
 }
 
 fn edit(
     recommended: &Contribution,
+    maximum: &Amounts,
     limits: &mut Limits,
     width: usize,
     theme: &Theme,
@@ -376,17 +391,17 @@ fn edit(
         "\n{}\n{}",
         theme.heading("Edit contribution"),
         wrap_prose(
-            "Limits can only reduce the recommendations. Press Enter to keep a value, or enter c to cancel.",
+            "You can offer up to everything this computer has, but that can slow down other programs or fill the disk. Press Enter to keep a value, or enter c to cancel.",
             width,
         )
     ));
     let mut draft = limits.clone();
     loop {
-        let current = effective_amount(recommended.cpu_millicores, draft.cpu_millicores);
         let label = format!(
-            "CPU in cores (max {}, current {}):",
+            "CPU in cores (recommended {}, max {}, current {}):",
             format_cpu(recommended.cpu_millicores),
-            format_cpu(current)
+            format_cpu(maximum.cpu_millicores),
+            format_cpu(draft.cpu_millicores.or(recommended.cpu_millicores))
         );
         let answer = ask(&label)?;
         if answer.is_empty() {
@@ -399,41 +414,39 @@ fn edit(
             write_stderr("Enter a number of cores greater than zero (for example, 0.5 or 2).");
             continue;
         };
-        draft.cpu_millicores = match recommended.cpu_millicores {
-            Some(max) if n == max => None,
-            Some(max) if n > max && format_cpu_millicores(n) == format_cpu_millicores(max) => None,
-            Some(max) if n > max => {
-                write_stderr(&format!(
-                    "Enter at most {} for CPU.",
-                    format_cpu_millicores(max)
-                ));
+        let shown = format_cpu_millicores;
+        match entered(n, recommended.cpu_millicores, maximum.cpu_millicores, shown) {
+            Ok(n) => draft.cpu_millicores = n.filter(|_| n != recommended.cpu_millicores),
+            Err(max) => {
+                write_stderr(&format!("Enter at most {max} for CPU."));
                 continue;
             }
-            _ => Some(n),
-        };
+        }
         break;
     }
 
-    for (name, field, recommendation, persist) in [
+    for (name, field, recommendation, max, persist) in [
         (
             "Memory",
             &mut draft.memory_bytes,
             recommended.memory_bytes,
+            maximum.memory_bytes,
             false,
         ),
         (
             "Storage",
             &mut draft.disk_bytes,
             recommended.disk_bytes,
+            maximum.disk_bytes,
             true,
         ),
     ] {
         loop {
-            let current = effective_amount(recommendation, *field);
             let label = format!(
-                "{name} in GiB (max {}, current {}):",
+                "{name} in GiB (recommended {}, max {}, current {}):",
                 format_bytes_opt(recommendation),
-                format_bytes_opt(current)
+                format_bytes_opt(max),
+                format_bytes_opt(field.or(recommendation))
             );
             let answer = ask(&label)?;
             if answer.is_empty() {
@@ -448,17 +461,13 @@ fn edit(
                 ));
                 continue;
             };
-            *field = match recommendation {
-                Some(max) if n == max => persist.then_some(max),
-                Some(max) if n > max && format_bytes(n) == format_bytes(max) => {
-                    persist.then_some(max)
-                }
-                Some(max) if n > max => {
-                    write_stderr(&format!("Enter at most {} for {name}.", format_bytes(max)));
+            match entered(n, recommendation, max, format_bytes) {
+                Ok(n) => *field = n.filter(|_| persist || n != recommendation),
+                Err(max) => {
+                    write_stderr(&format!("Enter at most {max} for {name}."));
                     continue;
                 }
-                _ => Some(n),
-            };
+            }
             break;
         }
     }
@@ -472,9 +481,9 @@ fn edit(
 pub(super) fn confirm(
     name: &str,
     recommended: &Contribution,
+    maximum: &Amounts,
     limits: &mut Limits,
     action_label: &str,
-    computer_label: &str,
     theme: &Theme,
     width: usize,
 ) -> Result<(), String> {
@@ -494,19 +503,13 @@ pub(super) fn confirm(
                 .disk_bytes
                 .is_some_and(|n| Some(n) != default_storage);
         let section_title = if custom {
-            format!("Contribution to {name} (custom limits)")
+            format!("Contribution to {name} (your amounts)")
         } else {
-            format!("Recommended contribution to {name} (based on {computer_label})")
+            format!("Recommended contribution to {name} (based on this computer)")
         };
-        let cpu = format_cpu(effective_amount(
-            recommended.cpu_millicores,
-            limits.cpu_millicores,
-        ));
-        let memory = format_bytes_opt(effective_amount(
-            recommended.memory_bytes,
-            limits.memory_bytes,
-        ));
-        let storage = format_bytes_opt(effective_amount(recommended.disk_bytes, limits.disk_bytes));
+        let cpu = format_cpu(limits.cpu_millicores.or(recommended.cpu_millicores));
+        let memory = format_bytes_opt(limits.memory_bytes.or(recommended.memory_bytes));
+        let storage = format_bytes_opt(limits.disk_bytes.or(recommended.disk_bytes));
         write_stderr(&format!(
             "\n{}\n  CPU:      {cpu}\n  Memory:   {memory}\n  Storage:  {storage}\n",
             theme.heading(section_title)
@@ -524,13 +527,12 @@ pub(super) fn confirm(
         let choice = ask_select("What would you like to do?", options, theme)?;
         match (custom, choice) {
             (_, 0) => {
-                if let Some(rec) = default_storage {
-                    limits.disk_bytes = Some(limits.disk_bytes.map_or(rec, |cap| cap.min(rec)));
-                }
+                limits.disk_bytes = limits.disk_bytes.or(default_storage);
                 return Ok(());
             }
             (_, 1) => edit(
                 recommended,
+                maximum,
                 limits,
                 width,
                 theme,
@@ -619,6 +621,7 @@ impl Start {
         let fingerprint =
             blake3::hash(&serde_json::to_vec(&("promote", &name, found.key())).unwrap());
         let recommended = Limits::recommended(data);
+        let maximum = Limits::maximum(data);
         if self.review {
             return Ok(Some(
                 json!({
@@ -637,19 +640,6 @@ impl Start {
             .is_some_and(|id| *id != fingerprint.to_string())
         {
             return Err("the setup details changed; review again".into());
-        }
-        if self.reviewed.is_some() {
-            for (limit, max) in [
-                (self.limits.cpu_millicores, recommended.cpu_millicores),
-                (self.limits.memory_bytes, recommended.memory_bytes),
-                (self.limits.disk_bytes, recommended.disk_bytes),
-            ] {
-                if limit.is_some_and(|n| max.is_none_or(|r| n > r)) {
-                    return Err(
-                        "the computer’s resources changed; review the contribution again".into(),
-                    );
-                }
-            }
         }
         let stderr_tty = io::stderr().is_terminal();
         let stderr_theme = Theme::for_stderr();
@@ -674,9 +664,9 @@ impl Start {
             confirm(
                 label,
                 &recommended,
+                &maximum,
                 &mut self.limits,
                 action_label,
-                "this computer",
                 &stderr_theme,
                 width,
             )?;
@@ -690,15 +680,9 @@ impl Start {
             self.limits.memory_bytes = self.limits.memory_bytes.or(existing_limits.memory_bytes);
             self.limits.disk_bytes = self.limits.disk_bytes.or(existing_limits.disk_bytes);
         }
-        if let Some(cap) = self.limits.disk_bytes {
-            if recommended.disk_bytes.is_none_or(|rec| cap > rec)
-                && existing_limits.disk_bytes != Some(cap)
-            {
-                return Err("storage limit exceeds the recommended contribution".into());
-            }
-        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
-            self.limits.disk_bytes = Some(rec);
-        }
+        self.limits.check(&maximum, &existing_limits)?;
+        let default_storage = recommended.disk_bytes.filter(|n| *n > 0);
+        self.limits.disk_bytes = self.limits.disk_bytes.or(default_storage);
         if !self.no_start {
             check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
@@ -989,6 +973,7 @@ impl Start {
             None => fingerprint,
         };
         let recommended = Limits::recommended(data);
+        let maximum = Limits::maximum(data);
         if self.review {
             let replaces = if moving || set_aside {
                 None
@@ -1020,21 +1005,12 @@ impl Start {
         {
             return Err("the setup details changed; review again".into());
         }
-        if self.reviewed.is_some() {
-            if !moving && self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
-                return Err("the setup details changed; review again".into());
-            }
-            for (limit, max) in [
-                (self.limits.cpu_millicores, recommended.cpu_millicores),
-                (self.limits.memory_bytes, recommended.memory_bytes),
-                (self.limits.disk_bytes, recommended.disk_bytes),
-            ] {
-                if limit.is_some_and(|n| max.is_none_or(|r| n > r)) {
-                    return Err(
-                        "the computer’s resources changed; review the contribution again".into(),
-                    );
-                }
-            }
+        if self.reviewed.is_some()
+            && !moving
+            && self.limits.disk_bytes.is_none()
+            && recommended.disk_bytes.is_some()
+        {
+            return Err("the setup details changed; review again".into());
         }
         let stderr_tty = io::stderr().is_terminal();
         let stderr_theme = Theme::for_stderr();
@@ -1092,9 +1068,9 @@ impl Start {
             confirm(
                 name,
                 &recommended,
+                &maximum,
                 &mut self.limits,
                 action_label,
-                "this computer",
                 &stderr_theme,
                 width,
             )?;
@@ -1102,28 +1078,24 @@ impl Start {
         if moving && self.yes {
             let kept = Limits::read(&folder).unwrap_or_default();
             let within = |limit: Option<u64>, max: Option<u64>| {
-                limit.filter(|n| *n > 0 && max.is_some_and(|max| *n <= max))
+                limit.zip(max).map(|(n, max)| n.min(max)).filter(|n| *n > 0)
             };
             self.limits.cpu_millicores = self
                 .limits
                 .cpu_millicores
-                .or(within(kept.cpu_millicores, recommended.cpu_millicores));
+                .or(within(kept.cpu_millicores, maximum.cpu_millicores));
             self.limits.memory_bytes = self
                 .limits
                 .memory_bytes
-                .or(within(kept.memory_bytes, recommended.memory_bytes));
+                .or(within(kept.memory_bytes, maximum.memory_bytes));
             self.limits.disk_bytes = self
                 .limits
                 .disk_bytes
-                .or(within(kept.disk_bytes, recommended.disk_bytes));
+                .or(within(kept.disk_bytes, maximum.disk_bytes));
         }
-        if let Some(cap) = self.limits.disk_bytes {
-            if recommended.disk_bytes.is_none_or(|rec| cap > rec) {
-                return Err("storage limit exceeds the recommended contribution".into());
-            }
-        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
-            self.limits.disk_bytes = Some(rec);
-        }
+        self.limits.check(&maximum, &Limits::default())?;
+        let default_storage = recommended.disk_bytes.filter(|n| *n > 0);
+        self.limits.disk_bytes = self.limits.disk_bytes.or(default_storage);
         if !self.no_start {
             check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
@@ -1351,89 +1323,56 @@ mod tests {
         assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
     }
 
-    #[test]
-    fn contribution_edits_accept_decimal_human_units_retry_above_recommendation_and_restore_at_max()
-    {
+    fn answered(limits: &mut Limits, answers: [&str; 3], retries: &[&str]) {
+        let gib = |n| parse_gib_bytes(n);
         let recommended = Contribution {
-            cpu_millicores: Some(2_000),
-            memory_bytes: Some(3_543_348_019),
-            disk_bytes: Some(100 << 30),
+            cpu_millicores: Some(10_290),
+            memory_bytes: gib("3.29"),
+            disk_bytes: gib("186.89"),
             ..Contribution::default()
         };
-        let mut limits = Limits::default();
-        let plain = Theme::plain();
-        let mut answers = ["2.5", "0", "0.5", "0", "4", "512 MiB", "0", "40"].into_iter();
+        let maximum = Amounts {
+            cpu_millicores: Some(20_580),
+            memory_bytes: gib("8.03"),
+            disk_bytes: gib("373.78"),
+        };
+        let mut answers = retries.iter().chain(&answers);
         edit(
             &recommended,
-            &mut limits,
+            &maximum,
+            limits,
             80,
-            &plain,
-            |_| Ok(answers.next().unwrap().to_owned()),
+            &Theme::plain(),
+            |_| Ok(answers.next().unwrap().to_string()),
             || Ok(true),
         )
         .unwrap();
-        assert_eq!(limits.cpu_millicores, Some(500));
-        assert_eq!(limits.memory_bytes, Some(512 << 20));
-        assert_eq!(limits.disk_bytes, Some(40 << 30));
-
-        let mut answers = ["2", "3.3", "100"].into_iter();
-        edit(
-            &recommended,
-            &mut limits,
-            80,
-            &plain,
-            |_| Ok(answers.next().unwrap().to_owned()),
-            || Ok(true),
-        )
-        .unwrap();
-        assert_eq!(limits.cpu_millicores, None);
-        assert_eq!(limits.memory_bytes, None);
-        assert_eq!(limits.disk_bytes, Some(100 << 30));
+        assert!(answers.next().is_none());
     }
 
     #[test]
-    fn contribution_edits_keep_explicit_lower_limits_that_round_to_the_same_display_text() {
-        let max_cpu = 10_290;
-        let max_mem = parse_gib_bytes("3.29").unwrap();
-        let max_disk = parse_gib_bytes("186.89").unwrap();
-        assert_eq!(format_cpu_millicores(max_cpu), "10.3 cores");
-        assert_eq!(format_bytes(max_mem), "3.3 GiB");
-        assert_eq!(format_bytes(max_disk), "186.9 GiB");
-
-        let recommended = Contribution {
-            cpu_millicores: Some(max_cpu),
-            memory_bytes: Some(max_mem),
-            disk_bytes: Some(max_disk),
-            ..Contribution::default()
-        };
+    fn contribution_edits_go_up_to_the_whole_computer_and_restore_at_the_recommendation() {
         let mut limits = Limits::default();
-        let plain = Theme::plain();
-        let mut answers = ["10.26", "3.26", "186.86"].into_iter();
-        edit(
-            &recommended,
-            &mut limits,
-            80,
-            &plain,
-            |_| Ok(answers.next().unwrap().to_owned()),
-            || Ok(true),
-        )
-        .unwrap();
+        answered(&mut limits, ["0.5", "512 MiB", "40"], &["20.7", "0"]);
+        assert_eq!(limits.cpu_millicores, Some(500));
+        assert_eq!(limits.memory_bytes, Some(512 << 20));
+        assert_eq!(limits.disk_bytes, Some(40 << 30));
+        answered(&mut limits, ["20.6", "8", "373.8"], &[]);
+        assert_eq!(limits.cpu_millicores, Some(20_580));
+        assert_eq!(limits.memory_bytes, Some(8 << 30));
+        assert_eq!(limits.disk_bytes, parse_gib_bytes("373.78"));
+        answered(&mut limits, ["10.3", "3.3", "186.9"], &[]);
+        assert_eq!(limits.cpu_millicores, None);
+        assert_eq!(limits.memory_bytes, None);
+        assert_eq!(limits.disk_bytes, parse_gib_bytes("186.89"));
+    }
+
+    #[test]
+    fn contribution_edits_keep_amounts_that_round_to_the_same_display_text() {
+        let mut limits = Limits::default();
+        answered(&mut limits, ["10.26", "3.26", "186.86"], &[]);
         assert_eq!(limits.cpu_millicores, Some(10_260));
         assert_eq!(limits.memory_bytes, parse_gib_bytes("3.26"));
         assert_eq!(limits.disk_bytes, parse_gib_bytes("186.86"));
-
-        let mut answers = ["10.3", "3.3", "186.9"].into_iter();
-        edit(
-            &recommended,
-            &mut limits,
-            80,
-            &plain,
-            |_| Ok(answers.next().unwrap().to_owned()),
-            || Ok(true),
-        )
-        .unwrap();
-        assert_eq!(limits.cpu_millicores, None);
-        assert_eq!(limits.memory_bytes, None);
-        assert_eq!(limits.disk_bytes, Some(max_disk));
     }
 }

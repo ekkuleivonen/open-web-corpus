@@ -5,24 +5,15 @@ use rustix::process::{Resource, getrlimit};
 use sysinfo::CGroupLimits;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
-pub fn host() -> (Option<u64>, Option<u64>, Option<u64>) {
-    let Ok(mut system) = System::new() else {
-        return (None, None, None);
-    };
+pub fn idle_cpu() -> Option<u64> {
+    let mut system = System::new().ok()?;
     system.refresh_cpu_usage();
-    system.refresh_memory();
-    let memory = system.total_memory();
     let cores = system.cpus().len() as u64;
-    let cpu = (cores > 0).then_some(cores * 1000);
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     system.refresh_cpu_usage();
     let idle = 1.0 - system.global_cpu_usage() / 100.0;
-    (
-        cpu,
-        cpu.filter(|_| (0.0..=1.0).contains(&idle))
-            .map(|n| (n as f32 * idle).round() as u64),
-        (memory > 0).then_some(memory),
-    )
+    (cores > 0 && (0.0..=1.0).contains(&idle))
+        .then(|| ((cores * 1000) as f32 * idle).round() as u64)
 }
 
 #[cfg(target_os = "linux")]
@@ -61,13 +52,20 @@ fn headroom(group: CGroupLimits, root: &Path, groups: &str) -> u64 {
         .min(group.total_memory.saturating_sub(group.rss))
 }
 
-pub fn memory() -> Option<u64> {
+#[derive(Clone, Copy)]
+pub struct Memory {
+    pub available: u64,
+    pub total: u64,
+}
+
+pub fn memory() -> Option<Memory> {
     let mut system = System::new().ok()?;
     system.refresh_memory();
     if system.total_memory() == 0 {
         return None;
     }
     let mut available = system.available_memory();
+    let mut total = system.total_memory();
     let pid = sysinfo::get_current_pid().ok()?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
@@ -80,16 +78,19 @@ pub fn memory() -> Option<u64> {
         .or_else(|| system.cgroup_limits())
     {
         let free = group.free_memory;
+        let group_total = group.total_memory;
         #[cfg(target_os = "linux")]
         let free = std::fs::read_to_string("/proc/self/cgroup")
             .map(|groups| headroom(group, Path::new("/sys/fs/cgroup"), &groups))
             .unwrap_or(free);
         available = available.min(free);
+        total = total.min(group_total);
     }
     if let Some(limit) = getrlimit(Resource::As).current {
+        total = total.min(limit);
         available = available.min(limit.saturating_sub(process?.virtual_memory()));
     }
-    Some(available)
+    Some(Memory { available, total })
 }
 
 pub fn disk(dir: &Path) -> Option<u64> {
