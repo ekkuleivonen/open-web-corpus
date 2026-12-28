@@ -104,7 +104,7 @@ class FollowingAnArchive(RankedWorld):
         holders = [peers[id] for id in segments['big.test'] if peers[id] != dispatcher]
         asker = next(p for p in ids if p not in holders and p != dispatcher)
         after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
-        query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
+        query = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
             deadline = time.monotonic() + 150
@@ -136,9 +136,9 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.P
         self.wait_for_indexes({p: ids[p] for p in ids if p != dispatcher}, ['big.test'])
         for peer in holders:
             answer = self.world.owc(peer, 'sql', query)
-            count, distinct = map(int, answer.splitlines()[1].split())
+            count, distinct, addresses = map(int, answer.splitlines()[1].split())
             self.assertEqual(count, distinct, answer)
-            self.assertEqual(count, 40)
+            self.assertEqual(addresses, 40, answer)
         again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
         self.assertEqual(len(self.world.captured(again)), 2)
         self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)

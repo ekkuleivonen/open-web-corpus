@@ -274,6 +274,7 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in files), d
                     code, result = crawl.result(timeout=90)
                     self.assertEqual(code, 0, result)
                     self.assertIn("8 pages captured", result)
+                    self.wait_for_count(asker, "SELECT count(*) FROM captures", 8, 45)
                     self.check_dates(asker, 8)
             finally:
                 world.set_clock(dispatcher, 0)
