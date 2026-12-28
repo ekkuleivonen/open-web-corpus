@@ -1,6 +1,6 @@
 {
-  "release": "v2026.12.20",
-  "sha256": "cbc4bae88b26318584a6bba1495091f6a97fa45d9b5e8f25969b8fd630ecd02b",
+  "release": "v2026.12.27",
+  "sha256": "e319ba1940c8a714fb506c8a1b1e091973a69d8b351535fa980ebbf2e386a670",
   "licences": {
     "routeviews": "0887cbd21eab3dce8a4765ca0a11c862827091d062d4a40eec9378ffc1f2c2a9",
     "ipverse-as-metadata": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
@@ -11,7 +11,7 @@
     "openasn-overrides": null
   },
   "tables": {
-    "ipv4.bin": "40abb3ac90c904dea4241a9a47ad3e8f65da31fb667db20abbc7856bf0f27ffe",
-    "ipv6.bin": "9416504fb0857d94be5fa5e179c716c775356c9982d2fc6886db8fcdb80d7422"
+    "ipv4.bin": "bd7d887b71f4944fbf414b71ed1e43f769d5a078aa9cb240135fcd566e88798e",
+    "ipv6.bin": "847ee47e5f0cf3d131e1a3c93d6ad913d5056702c81c682c619d395bb5849b1b"
   }
 }
