@@ -109,7 +109,6 @@ impl Membership {
                 move || (None, owc_sql::resources::disk(&dir))
             }),
             max_age: crate::release::settings()?.max_age(),
-            ..Default::default()
         };
         let store = Store::open_with(dir, policy).map_err(|error| {
             let message = format!("{}: {error}", dir.display());
