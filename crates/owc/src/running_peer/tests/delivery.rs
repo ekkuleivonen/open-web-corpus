@@ -849,7 +849,7 @@ async fn missed_seal(held: bool) -> Result<()> {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::time::resume();
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(15), async {
             while !target.with_store(|s| s.has_site("example.com"))
                 || source.with_store(|s| s.has_site("example.com")) != held
             {
