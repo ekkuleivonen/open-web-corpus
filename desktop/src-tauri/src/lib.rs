@@ -56,6 +56,7 @@ struct PeerStatus {
     fetch_memory: Option<owc_control::FetchMemory>,
     software_version: Option<String>,
     solo: bool,
+    can_rename: bool,
     moving: Option<owc_control::MoveStatus>,
 }
 
@@ -80,6 +81,7 @@ impl From<StatusInfo> for PeerStatus {
             fetch_memory: info.fetch_memory,
             software_version: info.software_version,
             solo,
+            can_rename: info.can_rename,
             moving: info.moving,
         }
     }

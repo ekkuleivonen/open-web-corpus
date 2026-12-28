@@ -173,7 +173,7 @@ async fn solo_peer_refuses_networking_and_promotes_in_place() {
         "{}",
         String::from_utf8_lossy(&invite_cli.stderr)
     );
-    let invite_rpc = Client::connect(&peer).await.unwrap().invite().await;
+    let invite_rpc = Client::connect(&peer).await.unwrap().invite(None).await;
     assert!(invite_rpc.is_err());
     let remove_rpc = Client::connect(&peer)
         .await

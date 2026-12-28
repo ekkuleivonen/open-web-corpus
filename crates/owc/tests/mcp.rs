@@ -584,6 +584,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             connections: Default::default(),
                             uptime: None,
                             lock: None,
+                            can_rename: false,
                         }),
                     )
                     .await;
@@ -1523,6 +1524,7 @@ async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
                                 connections: Default::default(),
                                 uptime: None,
                                 lock: Some(lock),
+                                can_rename: false,
                             }),
                         )
                         .await;

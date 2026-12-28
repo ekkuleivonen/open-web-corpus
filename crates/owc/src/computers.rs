@@ -62,7 +62,7 @@ struct Reviewed {
     network_name: Option<String>,
 }
 
-async fn here(folder: &Path) -> Result<Peer, String> {
+async fn here(folder: &Path) -> Result<(Peer, bool), String> {
     let (saved, _) = Membership::load(folder)?;
     let info = Client::connect(folder)
         .await
@@ -73,7 +73,8 @@ async fn here(folder: &Path) -> Result<Peer, String> {
     if info.peer_id != saved.peer.to_string() || info.removed.contains(&info.peer_id) {
         return Err("This computer’s peer changed. Try again.".into());
     }
-    Ok(Peer {
+    let can_name = saved.solo || info.can_rename;
+    let peer = Peer {
         fleet_id: Some(info.fleet_id),
         network_id: info.network_id,
         name: info.name,
@@ -83,7 +84,8 @@ async fn here(folder: &Path) -> Result<Peer, String> {
         fleet_ids: info.fleet_ids,
         removed: info.removed,
         moving: info.moving,
-    })
+    };
+    Ok((peer, can_name))
 }
 
 async fn owc_there(ssh: &str, args: &str) -> Result<(Zeroizing<Vec<u8>>, Option<String>), String> {
@@ -126,14 +128,18 @@ impl Add {
         }
     }
 
-    async fn look(&self, here: &Peer) -> Result<Review, String> {
+    async fn look(&self, here: &Peer, can_name: bool) -> Result<Review, String> {
         let check = remote::check_remote(self.destination.clone()).await?;
         let direction = match &check.peer {
             Some(there) if here.removed.contains(&there.peer_id) => Direction::Here,
             there => remote::direction(here, there.as_ref())?,
         };
-        let suggested_name = (self.review && here.solo && direction == Direction::Here)
-            .then(|| owc_control::suggested_network_name().unwrap_or_default());
+        let suggested_name = (self.review && can_name && direction == Direction::Here).then(|| {
+            here.name
+                .clone()
+                .or_else(owc_control::suggested_network_name)
+                .unwrap_or_default()
+        });
         Ok(Review {
             check,
             direction,
@@ -146,8 +152,8 @@ impl Add {
             return Err("Use a terminal to review the computer before adding it.".into());
         }
         let folder = peer_dir(data);
-        let mine = here(&folder).await?;
-        let review = self.look(&mine).await?;
+        let (mine, can_name) = here(&folder).await?;
+        let review = self.look(&mine, can_name).await?;
         if self.review {
             return serde_json::to_string(&review)
                 .map(Some)
@@ -180,11 +186,13 @@ impl Add {
             }
             (direction, _) => direction,
         };
-        if mine.solo && direction == Direction::Here {
+        if can_name && direction == Direction::Here {
             if self.reviewed.is_none() {
-                name = Some(super::setup::ask_network_name()?);
+                name = Some(super::setup::ask_network_name(mine.name.clone())?);
             }
-            owc_control::check_network_name(name.as_deref().unwrap_or_default())?;
+            if mine.solo || name.is_some() {
+                owc_control::check_network_name(name.as_deref().unwrap_or_default())?;
+            }
         } else if name.is_some() {
             return Err("The network changed. Check the computer again.".into());
         }
@@ -297,18 +305,23 @@ impl Add {
         let remote = Remote::prepare(command()?, &request)
             .await?
             .ok_or(remote::LOST)?;
-        if let Some(name) = name {
+        let (create, rename) = if mine.solo {
+            (name, None)
+        } else {
+            (None, name)
+        };
+        if let Some(name) = create {
             Start::quiet(Limits::default(), false)
                 .create(data, None, Some(name), false)
                 .await?;
         }
-        let (saved, key) = Membership::load(&folder)?;
         let ticket = Client::connect(&folder)
             .await
             .map_err(|e| e.to_string())?
-            .invite()
+            .invite(rename)
             .await
             .map_err(|e| e.to_string())?;
+        let (saved, key) = Membership::load(&folder)?;
         let invitation = Zeroizing::new(Network::fleet_invitation(&folder, &saved, &key, &ticket)?);
         let (peer, notice) = remote.join(&invitation).await?;
         self.notice(notice);
@@ -426,7 +439,7 @@ impl Remove {
 
     pub async fn run(self, data: &Path) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
-        let mine = here(&folder).await?;
+        let (mine, _) = here(&folder).await?;
         if self.peer_id == mine.peer_id {
             return Err("That is this computer. Run this on another of your computers, or use `owc peer delete` here.".into());
         }

@@ -230,7 +230,7 @@ async fn a_peer_alone_tries_all_its_contacts_every_minute_or_so() {
             let mut network = Network::new(None).unwrap();
             network.topic = topic;
             let ranked = [(); 3].map(|()| SecretKey::generate().public());
-            let invitation = network.invite(&inviter, ranked.to_vec());
+            let invitation = network.invite(None, &inviter, ranked.to_vec());
             let newer = Network::join(&invitation).unwrap().network;
             assert!(saved.add_contacts(&newer));
             inviter.close().await;

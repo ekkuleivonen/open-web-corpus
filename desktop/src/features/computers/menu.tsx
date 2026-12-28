@@ -12,7 +12,7 @@ import { ComputerDialog } from "@/features/computers/details";
 import { openDialog, summary, tone, useComputers } from "@/features/computers/list";
 import { useWaitingComputers } from "@/features/computers/waiting";
 import { useStore } from "@/lib/store";
-import { count, fetchMemoryText } from "@/lib/text";
+import { count } from "@/lib/text";
 
 export function ComputersMenu() {
   const { computers, status, member } = useComputers();
@@ -45,15 +45,12 @@ export function ComputersMenu() {
               }
             >
               <StateDot tone={computer.here && memory?.enough === false ? "warning" : tone(computer)} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{computer.name}</span>
-                {computer.here && memory && (
-                  <span className="block text-xs whitespace-normal text-muted-foreground">
-                    Fetching: {fetchMemoryText(memory)}
-                  </span>
-                )}
+              <span className="min-w-0 flex-1 truncate">
+                {(computer.here && computer.details?.profile.name) || computer.name}
               </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{summary(computer)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {summary(computer) ?? (computer.here && computer.details?.profile.name ? "This computer" : null)}
+              </span>
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />

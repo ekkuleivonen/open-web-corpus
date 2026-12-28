@@ -139,6 +139,13 @@ impl Membership {
         self.save(dir)
     }
 
+    pub fn rename(dir: &Path, name: &str) -> Result<(), String> {
+        check_network_name(name)?;
+        let (mut saved, _) = Self::load(dir)?;
+        saved.network.name = Some(name.into());
+        saved.save(dir)
+    }
+
     pub fn add_contacts(&mut self, newer: &Network) -> bool {
         let network = &mut self.network;
         let before: Vec<_> = network.contacts().cloned().collect();
@@ -324,12 +331,17 @@ impl Network {
         contacts.map(EndpointTicket::endpoint_addr)
     }
 
-    pub(crate) fn invite(&self, endpoint: &Endpoint, contacts: Vec<EndpointId>) -> String {
+    pub(crate) fn invite(
+        &self,
+        name: Option<String>,
+        endpoint: &Endpoint,
+        contacts: Vec<EndpointId>,
+    ) -> String {
         let network = Network {
             #[cfg(test)]
             test_settings: Default::default(),
             topic: self.topic,
-            name: self.name.clone(),
+            name,
             bootstrap: Some(EndpointTicket::new(endpoint.addr())),
             contacts: contacts
                 .into_iter()
