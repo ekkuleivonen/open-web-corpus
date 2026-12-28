@@ -59,8 +59,7 @@ impl RunningPeer {
 
     pub(super) fn space(&self) -> Option<u64> {
         let limits = self.settings.write_limits().ok()?;
-        let promised = self.settings.promised.load(Ordering::Relaxed);
-        limits.after_storing(self.used()).space(&self.dir, promised)
+        limits.after_storing(self.used()).space(&self.dir)
     }
 
     fn remember_count(&self, site: &str, record: SegmentRecord) -> u32 {

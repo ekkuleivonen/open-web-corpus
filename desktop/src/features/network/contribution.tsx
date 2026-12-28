@@ -97,8 +97,8 @@ export function Editor({
         <DialogHeader>
           <DialogTitle>Edit contribution to {name}</DialogTitle>
           <DialogDescription>
-            Half is recommended. Offering everything can slow down other programs or fill the disk. OWC offers no
-            more memory or storage than is free.
+            Half is recommended. Offering everything can slow down other programs or fill the disk. OWC stops
+            storing pages when less than about 256 MiB of the disk is free.
           </DialogDescription>
         </DialogHeader>
         <form

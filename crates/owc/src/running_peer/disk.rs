@@ -10,7 +10,6 @@ use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, SealedChunk, Setti
 
 pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
-    promised: Arc<AtomicU64>,
     bytes: u64,
 }
 
@@ -18,7 +17,6 @@ impl Reservation {
     pub(super) fn new(used: &Arc<AtomicU64>, settings: &Settings, bytes: u64) -> Result<Self> {
         let mut reservation = Self {
             used: Arc::clone(used),
-            promised: Arc::clone(&settings.promised),
             bytes: 0,
         };
         reservation.grow(settings, bytes)?;
@@ -31,30 +29,21 @@ impl Reservation {
         }
         let extra = bytes - self.bytes;
         let limits = settings.write_limits()?;
-        let promised = self.promised.fetch_add(extra, Ordering::Relaxed);
-        let reserved = self
-            .used
+        self.used
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                let space = limits
-                    .clone()
-                    .after_storing(current)
-                    .space(&settings.dir, promised)?;
+                let space = limits.clone().after_storing(current).space(&settings.dir)?;
                 (extra <= space).then(|| current.checked_add(extra))?
-            });
-        if reserved.is_err() {
-            self.promised.fetch_sub(extra, Ordering::Relaxed);
-            anyhow::bail!("not enough storage space");
-        }
+            })
+            .map_err(|_| anyhow::anyhow!("not enough storage space"))?;
         self.bytes = bytes;
         Ok(())
     }
 
     pub(super) fn fits(&self, dir: &Path, limits: Limits) -> bool {
-        let used = self.used.load(Ordering::Relaxed) - self.bytes;
-        let promised = self.promised.load(Ordering::Relaxed) - self.bytes;
+        let others = self.used.load(Ordering::Relaxed) - self.bytes;
         limits
-            .after_storing(used)
-            .space(dir, promised)
+            .after_storing(others)
+            .space(dir)
             .is_some_and(|n| n >= self.bytes)
     }
 
@@ -68,8 +57,6 @@ impl Reservation {
         if written > self.bytes {
             self.used.fetch_add(written - self.bytes, Ordering::Relaxed);
         }
-        self.promised
-            .fetch_sub(written.min(self.bytes), Ordering::Relaxed);
         self.bytes = self.bytes.saturating_sub(written);
     }
 }
@@ -77,7 +64,6 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         self.used.fetch_sub(self.bytes, Ordering::Relaxed);
-        self.promised.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -365,22 +351,5 @@ fn a_huge_damaged_file_is_never_taken_into_memory() -> Result<()> {
     assert!(save(&path, &"x".repeat(MAX_FILE as usize)).is_err());
     assert_eq!(read_list(&path, decode)?.0, 7);
     assert!(most_memory()? - before < 200 << 10);
-    Ok(())
-}
-
-#[test]
-fn writes_under_way_count_against_the_free_space_until_they_end() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let settings = Settings::new(dir.path(), Some(u64::MAX));
-    let used = Arc::new(AtomicU64::new(0));
-    let free = crate::contribution::disk(dir.path()).unwrap();
-    let first = Reservation::new(&used, &settings, free / 3 * 2)?;
-    assert!(Reservation::new(&used, &settings, free / 3 * 2).is_err());
-    assert_eq!(settings.promised.load(Ordering::Relaxed), free / 3 * 2);
-    first.commit(1);
-    assert_eq!(settings.promised.load(Ordering::Relaxed), 0);
-    assert_eq!(used.load(Ordering::Relaxed), 1);
-    drop(Reservation::new(&used, &settings, free / 3 * 2)?);
-    assert_eq!(settings.promised.load(Ordering::Relaxed), 0);
     Ok(())
 }

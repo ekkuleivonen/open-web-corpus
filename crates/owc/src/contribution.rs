@@ -1,7 +1,6 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::{Arc, atomic::AtomicU64};
 use std::thread::available_parallelism;
 
 use iroh::EndpointAddr;
@@ -147,11 +146,8 @@ impl Limits {
         self.memory_allowance() >= bytes
     }
 
-    pub fn space(&self, dir: &Path, promised: u64) -> Option<u64> {
-        disk(dir).map(|free| {
-            free.saturating_sub(promised)
-                .min(self.disk_bytes.unwrap_or(u64::MAX))
-        })
+    pub fn space(&self, dir: &Path) -> Option<u64> {
+        disk(dir).map(|free| free.min(self.disk_bytes.unwrap_or(u64::MAX)))
     }
 
     pub fn read(dir: &Path) -> Result<Self, String> {
@@ -184,7 +180,6 @@ impl Limits {
 pub(crate) struct Settings {
     pub dir: std::path::PathBuf,
     storage_baseline: Option<u64>,
-    pub promised: Arc<AtomicU64>,
     failure: tokio::sync::watch::Sender<Option<String>>,
 }
 
@@ -193,7 +188,6 @@ impl Settings {
         Self {
             dir: dir.to_owned(),
             storage_baseline,
-            promised: Arc::default(),
             failure: tokio::sync::watch::Sender::new(None),
         }
     }
@@ -502,12 +496,12 @@ mod tests {
             disk_bytes: Some(free / 4 * 3),
             ..Limits::default()
         };
-        assert_eq!(limits.space(dir.path(), 0), Some(free / 4 * 3));
+        assert_eq!(limits.space(dir.path()), Some(free / 4 * 3));
         let limits = Limits {
             disk_bytes: Some(u64::MAX),
             ..Limits::default()
         };
-        assert!(limits.space(dir.path(), 0).unwrap() <= disk_size(dir.path()).unwrap());
+        assert!(limits.space(dir.path()).unwrap() <= disk_size(dir.path()).unwrap());
     }
 
     #[test]
@@ -522,8 +516,6 @@ mod tests {
         ] {
             assert_eq!(usable(free), left);
         }
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Limits::default().space(dir.path(), u64::MAX), Some(0));
     }
 
     #[test]
