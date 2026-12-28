@@ -24,7 +24,7 @@ browser:
 test:
 	cargo nextest run --workspace --no-run
 	target/debug/owc$(EXE) browser install
-	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
+	OWC_DIRECT_ONLY=1 cargo nextest run --workspace --no-fail-fast
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 	$(PYTHON) -m unittest discover -s scripts/tests -t .
 	$(PYTHON) -m unittest testworld.tests.test_compare
