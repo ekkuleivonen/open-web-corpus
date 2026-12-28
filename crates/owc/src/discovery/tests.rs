@@ -436,6 +436,8 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
         .await;
     let path = laptop.path().join("iroh-contacts.json");
     assert!(fs::read_to_string(&path)?.contains(&id.to_string()));
+    let removal_cannot_be_saved = rusqlite::Connection::open(vps.path().join("fleets.sqlite"))?;
+    removal_cannot_be_saved.execute_batch("BEGIN IMMEDIATE")?;
     first.running_peer.fleets.remove(id)?;
     let mut bootstrap = Vec::new();
     first.contacts.lock().await.seed(
@@ -455,6 +457,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     ));
     rejected(gossip).await;
     rejected(archive).await;
+    drop(removal_cannot_be_saved);
     first.shutdown().await;
     assert!(!fs::read_to_string(&path)?.contains(&id.to_string()));
     second.shutdown().await;
