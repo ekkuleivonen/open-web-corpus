@@ -139,6 +139,7 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.P
             count, distinct, addresses = map(int, answer.splitlines()[1].split())
             self.assertEqual(count, distinct, answer)
             self.assertEqual(addresses, 40, answer)
+            self.assertLess(count - addresses, 3, answer)
         again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
         self.assertEqual(len(self.world.captured(again)), 2)
         self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
