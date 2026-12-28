@@ -48,14 +48,13 @@ export function confirmedLimits(limits: Limits, recommended: Contribution): Limi
   return { ...limits, disk_bytes: recommended.disk_bytes };
 }
 
-export function editedLimits(form: FormData, recommended: Contribution, maximum: Amounts, saved: Limits = {}) {
+export function editedLimits(form: FormData, recommended: Contribution, saved: Limits = {}) {
   const next: Limits = {};
   for (const field of fields) {
     const { key } = field;
     const { scale, step } = units(field, saved[key] ?? recommended[key]);
     const amount = form.get(key);
     const half = recommended[key];
-    const max = maximum[key];
     const previous = saved[key];
     if (previous != null && amount === String(quantize(previous, scale, step))) {
       next[key] = previous;
@@ -66,8 +65,7 @@ export function editedLimits(form: FormData, recommended: Contribution, maximum:
       if (key === "disk_bytes") next[key] = half;
       continue;
     }
-    const everything = key === "memory_bytes" && max != null && Number(amount) === quantize(max, scale, step);
-    next[key] = everything ? max : Math.round(Number(amount) * scale);
+    next[key] = Math.round(Number(amount) * scale);
   }
   return next;
 }
@@ -99,7 +97,7 @@ export function Editor({
         <DialogHeader>
           <DialogTitle>Edit contribution to {name}</DialogTitle>
           <DialogDescription>
-            Half is recommended. Offering everything can slow down other programs or fill the disk. OWC never uses
+            Half is recommended. Offering everything can slow down other programs or fill the disk. OWC offers no
             more memory or storage than is free.
           </DialogDescription>
         </DialogHeader>
@@ -107,7 +105,7 @@ export function Editor({
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault();
-            save?.(editedLimits(new FormData(event.currentTarget), recommended, maximum, reset ? {} : limits));
+            save?.(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
           }}
         >
           {fields.map((field) => (

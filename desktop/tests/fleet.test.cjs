@@ -76,8 +76,7 @@ test("editing memory leaves a rounded storage limit and an unchanged CPU cap alo
   draft.set("cpu_millicores", "500");
   draft.set("memory_bytes", "256");
   draft.set("disk_bytes", "40");
-  const maximum = { cpu_millicores: 1000, memory_bytes: 2000 * MiB, disk_bytes: 80 * 2 ** 30 };
-  assert.deepEqual(changes(saved, editedLimits(draft, recommended, maximum, saved)), {
+  assert.deepEqual(changes(saved, editedLimits(draft, recommended, saved)), {
     cpu_millicores: "Keep",
     memory_bytes: { At: 256 * MiB },
     disk_bytes: "Keep",
@@ -133,17 +132,17 @@ test("the editor goes from the recommendation up to the whole computer and keeps
   draft.set("cpu_millicores", "4");
   draft.set("memory_bytes", "7.5");
   draft.set("disk_bytes", "90");
-  assert.deepEqual(editedLimits(draft, recommended, maximum, limits), {
+  assert.deepEqual(editedLimits(draft, recommended, limits), {
     cpu_millicores: 4000,
-    memory_bytes: 8 * GiB - 5,
+    memory_bytes: 7.5 * GiB,
     disk_bytes: 90 * GiB,
   });
   const restored = new FormData();
   restored.set("cpu_millicores", "2");
   restored.set("memory_bytes", "2");
   restored.set("disk_bytes", "45");
-  assert.deepEqual(editedLimits(restored, recommended, maximum, {}), { disk_bytes: 45 * GiB });
-  assert.deepEqual(changes(limits, editedLimits(restored, recommended, maximum, {})), {
+  assert.deepEqual(editedLimits(restored, recommended, {}), { disk_bytes: 45 * GiB });
+  assert.deepEqual(changes(limits, editedLimits(restored, recommended, {})), {
     cpu_millicores: "Keep",
     memory_bytes: "Recommended",
     disk_bytes: { At: 45 * GiB },
