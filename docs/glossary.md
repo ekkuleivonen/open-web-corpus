@@ -58,7 +58,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Storage offered** — The storage part of a peer’s **contribution**, including **OWC usage** already stored. Setup persists it in `contribution.json` so `owc status`, `owc board`, the desktop app and the ranking all use the same total and it does not change as OWC stores data.
 
-**Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** is the amount the owner chose. It replaces the default half, and OWC offers less while less CPU or memory is available.
+**Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. For storage it leaves out the last 256 MiB, which OWC keeps free to finish its files. A **saved limit** is the amount the owner chose. It replaces the default half, and OWC offers less while less CPU or memory is available.
 
 **OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored, including tables.
 

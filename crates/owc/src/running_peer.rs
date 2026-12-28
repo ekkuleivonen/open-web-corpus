@@ -376,7 +376,7 @@ impl RunningPeer {
         let speed = self.uploaded.load(Ordering::Relaxed);
         (
             (speed > 0).then_some(speed),
-            crate::contribution::disk(&self.dir),
+            owc_sql::resources::disk(&self.dir),
         )
     }
 

@@ -200,8 +200,6 @@ async fn write_refusal_enforces_startup_storage_baseline_when_disk_bytes_is_omit
     assert!(refusal.to_string().contains("not enough storage space"));
     assert!(a.service.worker_limits()?.scratch < needed);
     assert!(!a.service.disk_full());
-    assert!(!a.service.admits(u64::MAX));
-    assert!(a.service.disk_full());
     let work = async {
         let saved = timeout(
             protocol::HANDSHAKE,

@@ -104,6 +104,10 @@ impl Membership {
         let (saved, key) = Self::load(dir)?;
         let policy = ArchivePolicy {
             now: Box::new(now),
+            resources: Box::new({
+                let dir = dir.to_owned();
+                move || (None, owc_sql::resources::disk(&dir))
+            }),
             max_age: crate::release::settings()?.max_age(),
             ..Default::default()
         };

@@ -1846,7 +1846,7 @@ impl Store {
         let now = (self.policy.now)();
         self.writers
             .values()
-            .take_while(|w| w.deadline <= now)
+            .take_while(|w| w.deadline <= now && self.policy.can_seal())
             .filter(|w| w.following())
             .filter_map(|w| {
                 Some((
@@ -1864,6 +1864,7 @@ impl Store {
             .iter()
             .find(|(_, w)| !w.following() && !self.open_damaged(w.id))
             && writer.due(now)
+            && self.policy.can_seal()
         {
             if let Err(error) = self.seal_writer(id)
                 && self.broken
@@ -2313,4 +2314,36 @@ fn an_unusable_saved_hash_closes_only_the_previous_offsets() -> io::Result<()> {
         assert_eq!(store.verify()?, 2);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_full_disk_puts_off_sealing_until_there_is_space_even_after_a_restart() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    let dir = crate::test_peer::folder().unwrap();
+    let free = Arc::new(AtomicU64::new(0));
+    let policy = |hours: u64| {
+        let free = Arc::clone(&free);
+        ArchivePolicy {
+            now: Box::new(move || SystemTime::UNIX_EPOCH + Duration::from_hours(hours)),
+            resources: Box::new(move || (None, Some(free.load(Ordering::Relaxed)))),
+            ..ArchivePolicy::default()
+        }
+    };
+    let segment = Segment::from_key("example.com");
+    let mut store = Store::open_with(dir.path(), policy(1)).unwrap();
+    let record = CaptureRecord::new("https://example.com/terms", 1, "r1");
+    store.record_response(&segment, record, None, None).unwrap();
+    store.policy = policy(30);
+    store.seal_due().unwrap();
+    assert!(store.open_chunk("example.com").is_some());
+    drop(store);
+    let mut store = Store::open_with(dir.path(), policy(30)).unwrap();
+    assert!(store.open_chunk("example.com").is_some());
+    free.store(1 << 20, Ordering::Relaxed);
+    store.seal_due().unwrap();
+    assert!(store.open_chunk("example.com").is_none());
+    assert_eq!(store.sealed_chunks("example.com").unwrap().len(), 1);
+    assert_eq!(store.verify().unwrap(), 1);
 }

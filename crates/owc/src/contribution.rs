@@ -1,6 +1,7 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::{Arc, atomic::AtomicU64};
 use std::thread::available_parallelism;
 
 use iroh::EndpointAddr;
@@ -10,8 +11,7 @@ use owc_control::{
     fleet::{Amounts, Limit},
 };
 use owc_fetcher::address::is_public;
-pub(crate) use owc_sql::resources::disk;
-use owc_sql::resources::{Memory, memory};
+use owc_sql::resources::{self, Memory, memory};
 use serde::{Deserialize, Serialize};
 
 use crate::display::{format_bytes, format_cpu_millicores};
@@ -147,8 +147,11 @@ impl Limits {
         self.memory_allowance() >= bytes
     }
 
-    pub fn space(&self, dir: &Path) -> Option<u64> {
-        disk(dir).map(|free| free.min(self.disk_bytes.unwrap_or(u64::MAX)))
+    pub fn space(&self, dir: &Path, promised: u64) -> Option<u64> {
+        disk(dir).map(|free| {
+            free.saturating_sub(promised)
+                .min(self.disk_bytes.unwrap_or(u64::MAX))
+        })
     }
 
     pub fn read(dir: &Path) -> Result<Self, String> {
@@ -181,6 +184,7 @@ impl Limits {
 pub(crate) struct Settings {
     pub dir: std::path::PathBuf,
     storage_baseline: Option<u64>,
+    pub promised: Arc<AtomicU64>,
     failure: tokio::sync::watch::Sender<Option<String>>,
 }
 
@@ -189,6 +193,7 @@ impl Settings {
         Self {
             dir: dir.to_owned(),
             storage_baseline,
+            promised: Arc::default(),
             failure: tokio::sync::watch::Sender::new(None),
         }
     }
@@ -226,6 +231,20 @@ impl Settings {
 
 fn offered(available: Option<u64>, saved: Option<u64>) -> Option<u64> {
     available.map(|n| saved.map_or(n / 2, |saved| saved.min(n)))
+}
+
+const KEPT_FREE: u64 = 256 << 20;
+const LEAST_TO_STORE: u64 = 1 << 20;
+
+pub(crate) fn disk(dir: &Path) -> Option<u64> {
+    resources::disk(dir).map(usable)
+}
+
+fn usable(free: u64) -> u64 {
+    match free.saturating_sub(KEPT_FREE) {
+        ..LEAST_TO_STORE => 0,
+        usable => usable,
+    }
 }
 
 fn round_storage(bytes: u64) -> u64 {
@@ -483,12 +502,28 @@ mod tests {
             disk_bytes: Some(free / 4 * 3),
             ..Limits::default()
         };
-        assert_eq!(limits.space(dir.path()), Some(free / 4 * 3));
+        assert_eq!(limits.space(dir.path(), 0), Some(free / 4 * 3));
         let limits = Limits {
             disk_bytes: Some(u64::MAX),
             ..Limits::default()
         };
-        assert!(limits.space(dir.path()).unwrap() <= disk_size(dir.path()).unwrap());
+        assert!(limits.space(dir.path(), 0).unwrap() <= disk_size(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn the_last_free_space_is_kept_for_finishing_what_is_stored() {
+        let mib = 1 << 20;
+        for (free, left) in [
+            (0, 0),
+            (256 * mib, 0),
+            (257 * mib - 1, 0),
+            (257 * mib, mib),
+            (1024 * mib, 768 * mib),
+        ] {
+            assert_eq!(usable(free), left);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Limits::default().space(dir.path(), u64::MAX), Some(0));
     }
 
     #[test]

@@ -46,9 +46,6 @@ impl RunningPeer {
         let fits = self.space().is_some_and(|space| space >= bytes);
         if !fits {
             self.keep.refused.fetch_max(bytes, Ordering::Relaxed);
-            if crate::contribution::disk(&self.dir).is_some_and(|free| free < bytes) {
-                self.keep.refused_by_disk.store(bytes, Ordering::Relaxed);
-            }
         }
         fits && self
             .settings
@@ -57,13 +54,13 @@ impl RunningPeer {
     }
 
     pub(crate) fn disk_full(&self) -> bool {
-        let needed = self.keep.refused_by_disk.load(Ordering::Relaxed);
-        crate::contribution::disk(&self.dir).is_some_and(|free| free < needed.max(1 << 20))
+        crate::contribution::disk(&self.dir) == Some(0)
     }
 
     pub(super) fn space(&self) -> Option<u64> {
         let limits = self.settings.write_limits().ok()?;
-        limits.after_storing(self.used()).space(&self.dir)
+        let promised = self.settings.promised.load(Ordering::Relaxed);
+        limits.after_storing(self.used()).space(&self.dir, promised)
     }
 
     fn remember_count(&self, site: &str, record: SegmentRecord) -> u32 {

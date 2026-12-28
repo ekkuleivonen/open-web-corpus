@@ -33,6 +33,12 @@ impl Default for ArchivePolicy {
     }
 }
 
+impl ArchivePolicy {
+    pub(crate) fn can_seal(&self) -> bool {
+        (self.resources)().1.is_none_or(|free| free >= 1 << 20)
+    }
+}
+
 fn target((upload, disk): (Option<u64>, Option<u64>)) -> u64 {
     upload
         .map_or(64 << 20, |speed| speed.saturating_mul(60))
@@ -434,7 +440,7 @@ impl Writer {
                     writer.remove_state(root)?;
                 } else if writer.active.segment_key.is_none()
                     || manifest(root, id).try_exists()?
-                    || writer.due((policy.now)())
+                    || (writer.due((policy.now)()) && policy.can_seal())
                 {
                     if let Err(error) = writer.seal(root, true) {
                         if error.kind() != io::ErrorKind::InvalidData {

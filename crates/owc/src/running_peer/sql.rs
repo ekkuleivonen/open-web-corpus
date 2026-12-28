@@ -469,7 +469,7 @@ impl RunningPeer {
         limits.memory /= stats::CAPACITY;
         limits.scratch = limits
             .scratch
-            .min(contribution.space(&self.dir).unwrap_or(0))
+            .min(contribution.space(&self.dir, 0).unwrap_or(0))
             / stats::CAPACITY as u64;
         #[cfg(test)]
         {
