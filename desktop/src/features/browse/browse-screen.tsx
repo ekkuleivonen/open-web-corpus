@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Globe, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Globe, Search, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { ResearchProvider, useOptionalResearch, useResearch } from "@/app/research";
 import {
@@ -337,11 +337,13 @@ function BrowseContent({
                     ) : (
                       <Button
                         type="submit"
-                        size="sm"
+                        size="icon"
+                        aria-label="Go"
+                        title="Go"
                         disabled={!browse.draft.trim()}
-                        className="h-8 rounded-full px-4 text-xs font-semibold raised border-transparent disabled:border-transparent disabled:bg-card disabled:text-muted-foreground"
+                        className="rounded-full"
                       >
-                        Go
+                        <ArrowUp />
                       </Button>
                     )}
                   </form>
