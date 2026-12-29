@@ -749,7 +749,7 @@ export function AgentScreen({
   return (
     <div id={`research-panel-${currentId}-agent`} role="tabpanel" hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div className="pointer-events-none absolute top-4 right-5 z-20 flex justify-end">
+        <div className={`pointer-events-none z-20 flex justify-end lg:absolute lg:top-4 lg:right-5 ${hasOutputs ? "max-lg:relative max-lg:px-5 max-lg:pt-2.5" : ""}`}>
           <OutputsIsland
             outputs={outputs}
             scope={scope}

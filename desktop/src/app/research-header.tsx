@@ -102,7 +102,7 @@ export function ResearchHeader() {
           {hasSidebarBadge && (
             <span
               aria-hidden="true"
-              className={cn("absolute top-1 right-1 size-1.5 rounded-full", sidebarBadgeTone)}
+              className={cn("absolute top-1 right-1 size-2 tile", sidebarBadgeTone)}
             />
           )}
         </Button>
