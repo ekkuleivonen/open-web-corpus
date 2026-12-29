@@ -59,7 +59,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   function column(key: SortKey, header: string, cell: Column<Crawl>["cell"], align?: "right"): Column<Crawl> {
     return {
       key, header, cell, align, fill: key === "pattern",
-      className: ["status", "collected", "ready"].includes(key) ? "whitespace-normal wrap-anywhere" : undefined,
+      className: key === "status" ? "min-w-28 whitespace-normal" : ["collected", "ready"].includes(key) ? "whitespace-normal wrap-anywhere" : undefined,
       sort: {
         direction: sort?.key !== key ? undefined : sort.descending ? "descending" : "ascending",
         toggle: () => change({ sort: { key, descending: sort?.key === key && !sort.descending } }),

@@ -6,6 +6,7 @@ import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import { cn } from "cn";
 import { Fragment, useMemo } from "react";
 import { SQL_FUNCTIONS } from "@/features/query/sql-functions";
+import { sqlPieces } from "@/features/query/sql-pieces";
 import { sqlHighlighting } from "@/features/query/sql-theme";
 import type { TableInfo, ViewInfo } from "@/lib/control";
 
@@ -44,6 +45,7 @@ export type SqlTokenSegment = {
 export function highlightSqlSegments(source: string): SqlTokenSegment[] {
   if (!source) return [];
   const tree = corpusDialect.language.parser.parse(source);
+  const pieces = sqlPieces(tree, (from, to) => source.slice(from, to));
   const segments: SqlTokenSegment[] = [];
   let cursor = 0;
 
@@ -52,7 +54,9 @@ export function highlightSqlSegments(source: string): SqlTokenSegment[] {
       segments.push({ text: source.slice(cursor, from) });
     }
     if (to > from) {
-      segments.push({ text: source.slice(from, to), className: classes });
+      while (pieces.length > 0 && pieces[0].to <= from) pieces.shift();
+      const piece = pieces.length > 0 && pieces[0].from <= from ? pieces[0] : null;
+      segments.push({ text: source.slice(from, to), className: piece ? `sql-${piece.kind}` : classes });
     }
     cursor = to;
   });

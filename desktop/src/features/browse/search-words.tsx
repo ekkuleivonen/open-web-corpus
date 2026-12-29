@@ -46,7 +46,7 @@ export function markPhrases(text: string, phrases: string[][]): ReactNode {
     if (to <= start) continue;
     parts.push(
       text.slice(shown, start),
-      <mark key={start} className="rounded-xs bg-warning/25 px-0.5 font-medium text-foreground">
+      <mark key={start} className="rounded-[3px] bg-found/35 px-0.5 font-semibold text-found-text dark:bg-found/18">
         {text.slice(start, to)}
       </mark>,
     );

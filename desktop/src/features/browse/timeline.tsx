@@ -312,12 +312,9 @@ export type TimelineRailProps = {
   onFetchComplete?: (captureId: string, result: QueryResult) => void;
 };
 
-function dotClass(change: TimelineCapture["change"], selected: boolean): string {
-  if (change === "flagged") return "bg-warning";
-  if (change === "same") {
-    return selected ? "border-2 border-info bg-selected" : "border-2 border-info bg-panel";
-  }
-  return "bg-info";
+function dotClass(change: TimelineCapture["change"]): string {
+  if (change === "flagged") return "bg-warning tile";
+  return change === "same" ? "slot" : "bg-foreground/80 tile";
 }
 
 export function TimelineRail({
@@ -543,7 +540,7 @@ export function TimelineRail({
                         <span
                           aria-hidden="true"
                           data-timeline-dot={capture.change}
-                          className={`relative z-10 mt-[5px] size-2 shrink-0 rounded-full ${dotClass(capture.change, selected)}`}
+                          className={`relative z-10 mt-[4px] size-2.5 shrink-0 ${dotClass(capture.change)}`}
                         />
                       </span>
                       <span className="flex min-w-0 flex-col gap-0.5">

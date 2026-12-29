@@ -147,7 +147,7 @@ Avoid `cargo test -p`. It misses these settings, and selecting one package can m
 
 The [homepage](site/public/index.html) runs directly from `site/public`. The film and the moving village are on `cdn.elei.io/owc/`, because the site can’t send part of a file, which Safari needs to play video. Give a changed video a new name, since browsers keep the old one for a year.
 
-The [desktop logo](desktop/app-icon.svg) uses the letters OWC from Inter ExtraBold (SIL Open Font License).
+The [desktop logo](desktop/app-icon.svg) uses the letters OWC from Inter ExtraBold (SIL Open Font License). The desktop’s text is set in [Schibsted Grotesk](desktop/src/fonts/) (SIL Open Font License), like the homepage’s.
 
 The peer embeds [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) (IP Geolocation by DB-IP, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The checked-in MMDB is the unmodified December 2026 edition. `python3 scripts/refresh_country.py` downloads the current edition and checks the published checksum before replacing it. The release workflow runs it once for all targets.
 

@@ -168,7 +168,7 @@ export function DataTable<T>({
                 className={cn(
                   "h-8 hover:bg-foreground/4",
                   animateArrival && "animate-[owc-row-in_240ms_ease-out_both] motion-reduce:animate-none",
-                  "aria-selected:bg-selected",
+                  "aria-selected:bg-found/22 aria-selected:hover:bg-found/26 dark:aria-selected:bg-found/13 dark:aria-selected:hover:bg-found/16 aria-selected:[&>td:first-child]:relative aria-selected:[&>td:first-child]:before:absolute aria-selected:[&>td:first-child]:before:top-1/2 aria-selected:[&>td:first-child]:before:left-0.5 aria-selected:[&>td:first-child]:before:size-2 aria-selected:[&>td:first-child]:before:-translate-y-1/2 aria-selected:[&>td:first-child]:before:bg-found-mark aria-selected:[&>td:first-child]:before:tile",
                 )}
               >
                 {columns.map((column) => (

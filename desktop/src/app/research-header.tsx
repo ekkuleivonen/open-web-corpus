@@ -132,7 +132,7 @@ export function ResearchHeader() {
         <div
           role="tablist"
           aria-label="Research view"
-          className="inline-flex shrink-0 items-center rounded-[var(--control-radius)] border border-border bg-background p-0.5"
+          className="inline-flex shrink-0 items-center sunk rounded-[7px] p-0.5"
         >
           {RESEARCH_VIEWS.map((item, index) => {
             const selected = active.view === item.id;
@@ -153,7 +153,7 @@ export function ResearchHeader() {
                 className={cn(
                   "inline-flex h-6 cursor-default items-center gap-1.5 rounded-[4px] px-2.5 text-xs transition-colors",
                   selected
-                    ? "bg-secondary font-semibold text-foreground shadow-xs dark:bg-selected"
+                    ? "raised bg-selected font-semibold text-foreground"
                     : "font-medium text-muted-foreground hover:text-foreground",
                 )}
               >

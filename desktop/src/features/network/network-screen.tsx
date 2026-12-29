@@ -257,7 +257,7 @@ function Overview({ view, fleetId, waiting, paste }: { view: NetworkView; fleetI
     </>
   );
   return (
-    <div className="min-h-0 flex-1 overflow-auto text-[13px] tabular-nums select-text">
+    <div className="min-h-0 flex-1 overflow-auto text-[13px] select-text">
       <div className="@container space-y-4 px-5 py-4">
         {waiting && (
           <section role="status" className="space-y-2 rounded-xl border bg-panel/60 p-5">

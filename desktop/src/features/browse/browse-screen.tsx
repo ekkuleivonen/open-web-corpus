@@ -280,7 +280,7 @@ function BrowseContent({
 
                   <form
                     role="search"
-                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full border border-border bg-card pl-5 pr-2.5 transition-colors focus-within:border-input"
+                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full pl-5 pr-2.5 transition-colors sunk focus-within:ring-2 focus-within:ring-ring"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(researchId, browse.draft);
@@ -339,7 +339,7 @@ function BrowseContent({
                         type="submit"
                         size="sm"
                         disabled={!browse.draft.trim()}
-                        className="h-8 rounded-full px-4 text-xs font-medium"
+                        className="h-8 rounded-full px-4 text-xs font-semibold raised border-transparent disabled:border-transparent disabled:bg-card disabled:text-muted-foreground"
                       >
                         Go
                       </Button>
@@ -391,7 +391,7 @@ function BrowseContent({
                         <button
                           type="button"
                           onClick={() => openDialog.set({ add: null })}
-                          className="font-medium text-info-foreground hover:underline"
+                          className="font-medium text-foreground underline decoration-foreground/35 underline-offset-4 hover:decoration-current"
                         >
                           Add another computer
                         </button>{" "}
@@ -402,7 +402,7 @@ function BrowseContent({
                             joiningIn.set(scope.generation);
                             openOperational("network");
                           }}
-                          className="font-medium text-info-foreground hover:underline"
+                          className="font-medium text-foreground underline decoration-foreground/35 underline-offset-4 hover:decoration-current"
                         >
                           join a network
                         </button>

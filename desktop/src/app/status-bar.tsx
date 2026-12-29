@@ -77,8 +77,8 @@ export function StatusBar() {
                   onClick={() => research.openOperational("network")}
                   className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                 >
-                  <UserPlus className="size-3 text-info-foreground" />
-                  <span className="font-sans font-medium tracking-normal text-info-foreground">
+                  <UserPlus className="size-3 text-foreground" />
+                  <span className="font-sans font-medium tracking-normal text-foreground">
                     Join a network
                   </span>
                 </button>
@@ -99,8 +99,8 @@ export function StatusBar() {
                       onClick={() => inviting.set(true)}
                       className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                     >
-                      <UserPlus className="size-3 text-info-foreground" />
-                      <span className="font-sans font-medium tracking-normal text-info-foreground">Invite someone</span>
+                      <UserPlus className="size-3 text-foreground" />
+                      <span className="font-sans font-medium tracking-normal text-foreground">Invite someone</span>
                     </button>
                   ) : research ? (
                     <button

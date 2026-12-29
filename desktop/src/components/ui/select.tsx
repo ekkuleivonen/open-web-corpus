@@ -6,7 +6,7 @@ export function Select(props: ComponentProps<"select">) {
     <span className="relative inline-flex max-w-full">
       <select
         {...props}
-        className="h-7 max-w-full appearance-none rounded-[var(--control-radius)] border border-border bg-card pr-7 pl-2.5 text-xs text-foreground outline-none transition-colors hover:bg-accent focus-visible:border-input"
+        className="h-7 max-w-full appearance-none rounded-[var(--control-radius)] border border-transparent sunk  pr-7 pl-2.5 text-xs text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       />
       <ChevronDown
         aria-hidden

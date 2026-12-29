@@ -3,12 +3,18 @@
 @import "./features/browse/content.css";
 @import "./features/browse/links-graph.css";
 
+@font-face {
+    font-family: "Schibsted Grotesk";
+    src: url("./fonts/schibsted-grotesk.woff2") format("woff2");
+    font-weight: 400 900;
+}
+
 @custom-variant dark (@media (prefers-color-scheme: dark));
 @custom-variant mac (&:is(.mac, .mac *));
 
 @theme {
     --font-sans:
-        "Inter Variable", "Inter", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "Schibsted Grotesk", "Inter Variable", "Inter", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
         "Liberation Sans", sans-serif;
     --font-mono:
         "JetBrains Mono", "IBM Plex Mono", "SF Mono", "SFMono-Regular", "Noto Sans Mono",
@@ -58,14 +64,18 @@
     --color-string: light-dark(#21665e, #90cdc0);
     --color-number: light-dark(#365e99, #a0c3f4);
     --color-selected: var(--selected);
+    --color-found: var(--found);
+    --color-found-text: var(--found-text);
+    --color-found-mark: var(--found-mark);
+    --color-well: var(--well);
 }
 
 :root {
     color-scheme: light;
     --radius: 0.5rem;
     --control-radius: 5px;
-    --background: var(--color-zinc-25);
-    --foreground: #121214;
+    --background: #f4f2ec;
+    --foreground: #232326;
     --card: var(--color-white);
     --card-foreground: var(--foreground);
     --popover: var(--color-white);
@@ -82,47 +92,77 @@
     --destructive-foreground: var(--color-red-700);
     --info: var(--color-blue-500);
     --info-foreground: var(--color-blue-700);
-    --success: var(--color-emerald-500);
+    --success: #12855a;
     --success-foreground: var(--color-emerald-700);
-    --warning: var(--color-amber-500);
-    --warning-foreground: var(--color-amber-700);
+    --warning: #c25c0c;
+    --warning-foreground: #9f4708;
     --border: rgba(18, 18, 20, 0.08);
     --input: rgba(18, 18, 20, 0.14);
     --ring: var(--color-zinc-500);
-    --panel: var(--color-white);
-    --table-header: var(--color-zinc-50);
-    --sidebar: #f7f7f8;
+    --panel: #faf8f4;
+    --table-header: #eeebe4;
+    --sidebar: #e9e6de;
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: #52525b;
     --sidebar-row-hover: var(--accent);
-    --selected: #e8e8ec;
+    --selected: #dedad0;
+    --found: #e0b040;
+    --found-text: #121214;
+    --found-mark: #a06f10;
+    --tile-edge: inset 0 1px 0.5px rgb(255 255 255 / 0.4), inset 0 -1px 1px rgb(0 0 0 / 0.18);
+    --slot-edge: inset 0 1px 1px rgb(0 0 0 / 0.12);
+    --well-edge: inset 0 1px 2px rgb(60 50 30 / 0.14), inset 0 0 0 1px rgb(60 50 30 / 0.13);
+    --raised-edge: inset 0 0 0 1px rgb(60 50 30 / 0.12), 0 1px 1.5px rgb(60 50 30 / 0.14);
+    --sql-keyword: #b8402a;
+    --sql-string: #4d7032;
+    --sql-number: #2f6796;
+    --sql-called: #7c4a94;
+    --sql-table: #1d7567;
+    --well: #fdfcf9;
 
     @variant dark {
         color-scheme: dark;
-        --background: #0a0a0c;
-        --foreground: #ececef;
-        --card: #131316;
-        --popover: #16161a;
-        --primary-foreground: #0a0a0c;
+        --background: #101113;
+        --foreground: #f7f5f0;
+        --card: #1b1c1f;
+        --popover: #1f2023;
+        --primary: #e6e3dc;
+        --primary-foreground: #232326;
         --ring: var(--color-neutral-400);
         --secondary: --alpha(var(--color-white) / 4%);
-        --secondary-foreground: #ececef;
+        --secondary-foreground: #f7f5f0;
         --muted: --alpha(var(--color-white) / 3.5%);
-        --muted-foreground: #96969e;
+        --muted-foreground: #a6a6ab;
         --accent: --alpha(var(--color-white) / 6%);
         --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
         --destructive-foreground: var(--color-red-400);
-        --info-foreground: var(--color-blue-400);
-        --success-foreground: var(--color-emerald-400);
-        --warning-foreground: var(--color-amber-400);
-        --border: --alpha(var(--color-white) / 7%);
-        --input: --alpha(var(--color-white) / 11%);
-        --panel: #111114;
-        --table-header: #101013;
-        --sidebar: #0d0d10;
+        --info-foreground: #a3c8ea;
+        --success-foreground: #93cdac;
+        --warning-foreground: #f2a878;
+        --border: --alpha(var(--color-white) / 10%);
+        --input: --alpha(var(--color-white) / 16%);
+        --panel: #17181a;
+        --table-header: #17181a;
+        --sidebar: #0b0c0d;
         --sidebar-muted-foreground: #a4a4ac;
         --sidebar-row-hover: --alpha(var(--color-white) / 5%);
-        --selected: #1e1e23;
+        --selected: #2b2c30;
+        --found: #dcb35c;
+        --found-text: #e5c88b;
+        --found-mark: #dcb35c;
+        --tile-edge: inset 0 1px 0.5px rgb(255 255 255 / 0.45), inset 0 -1px 1px rgb(0 0 0 / 0.38);
+        --slot-edge: inset 0 1px 1.5px rgb(0 0 0 / 0.55), 0 0.5px 0 rgb(255 255 255 / 0.12);
+        --well-edge: inset 0 1.5px 3px rgb(0 0 0 / 0.75), inset 0 0 0 1px rgb(0 0 0 / 0.4), 0 1px 0 rgb(255 255 255 / 0.09);
+        --raised-edge: inset 0 1px 0 rgb(255 255 255 / 0.1), inset 0 -1px 0 rgb(0 0 0 / 0.35), 0 1px 2px rgb(0 0 0 / 0.5);
+        --sql-keyword: #f08b73;
+        --sql-string: #a9cf8a;
+        --sql-number: #92c1ee;
+        --sql-called: #cfa6e2;
+        --sql-table: #6ccbb9;
+        --well: #08090a;
+        --info: #6fa8dc;
+        --success: #6fb58f;
+        --warning: #ee8a4a;
     }
 }
 
@@ -210,6 +250,30 @@
     }
 }
 
+@utility tile {
+    border-radius: 28%;
+    --tw-shadow: var(--tile-edge);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+}
+
+@utility slot {
+    border-radius: 28%;
+    background: color-mix(in srgb, var(--foreground) 9%, transparent);
+    --tw-shadow: var(--slot-edge);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+}
+
+@utility sunk {
+    background: var(--well);
+    --tw-shadow: var(--well-edge);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+}
+
+@utility raised {
+    --tw-shadow: var(--raised-edge);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+}
+
 .type-label {
     font-family: var(--font-mono);
     font-size: 10px;
@@ -245,17 +309,28 @@
     font-feature-settings: "tnum" 1, "zero" 1;
 }
 
+.sql-called,
+.sql-called * {
+    color: var(--sql-called) !important;
+    font-weight: 400;
+}
+
+.sql-table,
+.sql-table * {
+    color: var(--sql-table) !important;
+}
+
 .sql-tok-keyword {
-    color: var(--foreground);
+    color: var(--sql-keyword);
     font-weight: 600;
 }
 
 .sql-tok-string {
-    color: var(--success-foreground);
+    color: var(--sql-string);
 }
 
 .sql-tok-number {
-    color: var(--warning-foreground);
+    color: var(--sql-number);
 }
 
 .sql-tok-comment {
@@ -264,7 +339,7 @@
 }
 
 .sql-tok-type {
-    color: var(--info-foreground);
+    color: var(--sql-number);
 }
 
 .sql-tok-operator {
@@ -282,9 +357,8 @@
         scrollbar-color: var(--border) transparent;
     }
     body {
-        @apply cursor-default bg-background font-sans text-[13px] leading-[1.5] text-foreground antialiased tabular-nums select-none;
+        @apply cursor-default bg-background font-sans text-[13px] leading-[1.5] text-foreground antialiased select-none;
         text-rendering: optimizeLegibility;
-        font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
     }
     :is(button, a, select, summary, [tabindex="0"]):focus-visible {
         @apply outline-2 -outline-offset-2;
