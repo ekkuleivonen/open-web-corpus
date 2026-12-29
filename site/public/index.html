@@ -405,7 +405,7 @@
       }
     }
 
-    .shot div {
+    .window {
       overflow: hidden;
       border-radius: 14px 14px 0 0;
       box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 -10px 70px rgba(0, 0, 0, 0.45);
@@ -417,6 +417,65 @@
       display: block;
       width: 100%;
       height: auto;
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 48px;
+      padding: 0 9px 0 16px;
+      border-bottom: 1px solid #242529;
+      background: #0b0c0d;
+    }
+
+    .lights {
+      display: flex;
+      gap: 8px;
+    }
+
+    .lights i {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ff5f57;
+    }
+
+    .lights i:nth-child(2) {
+      background: #febc2e;
+    }
+
+    .lights i:nth-child(3) {
+      background: #28c840;
+    }
+
+    .views {
+      display: flex;
+      padding: 2px;
+      border-radius: 8px;
+      background: #08090a;
+      box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    .views button {
+      padding: 0 14px;
+      border: 0;
+      border-radius: 6px;
+      background: none;
+      color: #a6a6ab;
+      font: 500 14px/28px var(--font-sans);
+      cursor: pointer;
+    }
+
+    .views button:hover {
+      color: #f7f5f0;
+    }
+
+    .views [aria-selected="true"] {
+      background: #2c2d31;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.5);
+      color: #f7f5f0;
+      font-weight: 600;
     }
 
     h2,
@@ -1052,9 +1111,19 @@
         margin-top: -14px;
         --lift: 70px;
       }
-      .shot img {
-        width: 190%;
-        margin-left: -45%;
+      .bar {
+        height: 54px;
+      }
+      .lights {
+        gap: 6px;
+      }
+      .lights i {
+        width: 10px;
+        height: 10px;
+      }
+      .views button {
+        padding: 0 16px;
+        line-height: 36px;
       }
       .player {
         width: min(100vw, calc((100dvh - 110px) * 16 / 9));
@@ -1160,7 +1229,28 @@
     </div>
 
     <figure class="shot">
-      <div><img src="home/app.png" width="1859" height="992" alt="The Open Web Corpus app, with a search bar over saved pages"></div>
+      <div class="window">
+        <div class="bar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div class="views" role="tablist" aria-label="The app’s three views">
+            <button type="button" role="tab" id="tab-browse" aria-controls="view-browse" aria-selected="true">Browse</button>
+            <button type="button" role="tab" id="tab-sql" aria-controls="view-sql" aria-selected="false" tabindex="-1">SQL</button>
+            <button type="button" role="tab" id="tab-agent" aria-controls="view-agent" aria-selected="false" tabindex="-1">Agent</button>
+          </div>
+        </div>
+        <picture role="tabpanel" id="view-browse" aria-labelledby="tab-browse">
+          <source media="(max-width: 720px)" srcset="home/app-browse-phone.webp" width="960" height="1200">
+          <img src="home/app-browse.webp" width="2400" height="1240" alt="The app’s Browse view, with saved pages that mention Sherlock Holmes">
+        </picture>
+        <picture role="tabpanel" id="view-sql" aria-labelledby="tab-sql" hidden>
+          <source media="(max-width: 720px)" srcset="home/app-sql-phone.webp" width="960" height="1200">
+          <img src="home/app-sql.webp" width="2400" height="1240" loading="lazy" alt="The app’s SQL view, with a query that finds the cheapest five-star books and the rows it gives back">
+        </picture>
+        <picture role="tabpanel" id="view-agent" aria-labelledby="tab-agent" hidden>
+          <source media="(max-width: 720px)" srcset="home/app-agent-phone.webp" width="960" height="1200">
+          <img src="home/app-agent.webp" width="2400" height="1240" loading="lazy" alt="The app’s Agent view, where an agent answers which genres have the most books with a chart">
+        </picture>
+      </div>
     </figure>
   </div>
 
@@ -1348,6 +1438,34 @@ prices go up every year or two.</pre>
           settle();
         });
       }
+
+      const tabs = Array.from(document.querySelectorAll(".views button"));
+      function show(tab) {
+        tabs.forEach(function (other) {
+          const chosen = other === tab;
+          other.setAttribute("aria-selected", String(chosen));
+          other.tabIndex = chosen ? 0 : -1;
+          document.getElementById(other.getAttribute("aria-controls")).hidden = !chosen;
+        });
+      }
+      tabs.forEach(function (tab, at) {
+        tab.addEventListener("click", function () {
+          show(tab);
+        });
+        tab.addEventListener("keydown", function (event) {
+          const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+          if (!step) return;
+          event.preventDefault();
+          const next = tabs[(at + step + tabs.length) % tabs.length];
+          show(next);
+          next.focus();
+        });
+      });
+      window.addEventListener("load", function () {
+        document.querySelectorAll(".window img").forEach(function (picture) {
+          picture.loading = "eager";
+        });
+      });
 
       const edits = document.querySelectorAll(".edits li");
       const cross = new IntersectionObserver(function (entries) {
