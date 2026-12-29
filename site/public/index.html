@@ -93,7 +93,7 @@
 
     .hero-stage {
       position: relative;
-      overflow: hidden;
+      overflow-x: clip;
       background:
         linear-gradient(transparent calc(100% - 300px), var(--bg)),
         linear-gradient(#23252b 0, #373940 370px, #3a3b41 900px, var(--bg) 1210px);
@@ -381,6 +381,24 @@
       max-width: 1072px;
       margin: -6px auto 0;
       padding-bottom: 24px;
+    }
+
+    @supports (animation-timeline: scroll()) {
+      @media (prefers-reduced-motion: no-preference) {
+        .shot {
+          --lift: 130px;
+          margin-bottom: calc(24px - var(--lift));
+          animation: lift ease-out both;
+          animation-timeline: scroll(root);
+          animation-range: 0 900px;
+        }
+      }
+    }
+
+    @keyframes lift {
+      to {
+        transform: translateY(calc(-1 * var(--lift)));
+      }
     }
 
     .shot div {
@@ -1010,6 +1028,7 @@
       .shot {
         width: calc(100% - 32px);
         margin-top: -14px;
+        --lift: 70px;
       }
       .shot img {
         width: 190%;
