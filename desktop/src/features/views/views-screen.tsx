@@ -7,7 +7,7 @@ import { EmptyState, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button, RefreshButton } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { AssistantMarkdown } from "@/features/agent/markdown";
 import { useStatus } from "@/features/peer/queries";
 import { SqlCode } from "@/features/query/sql-code";
@@ -183,13 +183,11 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
         <aside aria-label="Views" className="flex w-64 shrink-0 flex-col border-r bg-sidebar">
           {views.length > 0 && (
             <div className="border-b p-2">
-              <Input
-                type="search"
+              <SearchField
                 aria-label="Filter views"
                 placeholder="Filter views"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
-                className="h-7 text-xs"
               />
             </div>
           )}
@@ -233,7 +231,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                             <span
                               title={view.error}
                               aria-label={`Broken view views.${view.name}`}
-                              className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-destructive"
+                              className="inline-block size-2 shrink-0 tile bg-destructive"
                             />
                           ) : (
                             <span className="type-telemetry shrink-0 text-[11px] text-muted-foreground">

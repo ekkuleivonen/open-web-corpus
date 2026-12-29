@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Globe, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Globe, Search, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { ResearchProvider, useOptionalResearch, useResearch } from "@/app/research";
 import {
@@ -280,7 +280,7 @@ function BrowseContent({
 
                   <form
                     role="search"
-                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full border border-border bg-card pl-5 pr-2.5 transition-colors focus-within:border-input"
+                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full pl-5 pr-2.5 transition-colors sunk"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(researchId, browse.draft);
@@ -337,11 +337,13 @@ function BrowseContent({
                     ) : (
                       <Button
                         type="submit"
-                        size="sm"
+                        size="icon"
+                        aria-label="Go"
+                        title="Go"
                         disabled={!browse.draft.trim()}
-                        className="h-8 rounded-full px-4 text-xs font-medium"
+                        className="rounded-full"
                       >
-                        Go
+                        <ArrowUp />
                       </Button>
                     )}
                   </form>
@@ -374,7 +376,7 @@ function BrowseContent({
                               key={chip}
                               type="button"
                               onClick={() => fillBrowseStarter(researchId, chip)}
-                              className="rounded-full bg-secondary px-3.5 py-1.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                              className="rounded-full border border-border/60 bg-secondary/80 px-3 py-1 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             >
                               {chip}
                             </button>
@@ -391,7 +393,7 @@ function BrowseContent({
                         <button
                           type="button"
                           onClick={() => openDialog.set({ add: null })}
-                          className="font-medium text-info-foreground hover:underline"
+                          className="font-medium text-foreground underline decoration-foreground/35 underline-offset-4 hover:decoration-current"
                         >
                           Add another computer
                         </button>{" "}
@@ -402,7 +404,7 @@ function BrowseContent({
                             joiningIn.set(scope.generation);
                             openOperational("network");
                           }}
-                          className="font-medium text-info-foreground hover:underline"
+                          className="font-medium text-foreground underline decoration-foreground/35 underline-offset-4 hover:decoration-current"
                         >
                           join a network
                         </button>

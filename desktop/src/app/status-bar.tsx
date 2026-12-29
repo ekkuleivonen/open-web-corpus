@@ -77,8 +77,8 @@ export function StatusBar() {
                   onClick={() => research.openOperational("network")}
                   className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                 >
-                  <UserPlus className="size-3 text-info-foreground" />
-                  <span className="font-sans font-medium tracking-normal text-info-foreground">
+                  <UserPlus className="size-3 text-foreground" />
+                  <span className="font-sans font-medium tracking-normal text-foreground">
                     Join a network
                   </span>
                 </button>
@@ -99,8 +99,8 @@ export function StatusBar() {
                       onClick={() => inviting.set(true)}
                       className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                     >
-                      <UserPlus className="size-3 text-info-foreground" />
-                      <span className="font-sans font-medium tracking-normal text-info-foreground">Invite someone</span>
+                      <UserPlus className="size-3 text-foreground" />
+                      <span className="font-sans font-medium tracking-normal text-foreground">Invite someone</span>
                     </button>
                   ) : research ? (
                     <button
@@ -157,7 +157,7 @@ export function StatusBar() {
       <span className="ml-auto flex min-w-0 items-center gap-2.5">
         {actionError && (
           <span role="alert" className="flex min-w-0 items-center gap-1.5 font-sans tracking-normal text-destructive-foreground">
-            <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1px] bg-destructive" />
+            <span aria-hidden="true" className="inline-block size-2 shrink-0 tile bg-destructive" />
             <span className="min-w-0 truncate">{actionError.message}</span>
             <button
               type="button"

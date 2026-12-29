@@ -11,7 +11,7 @@ const toneClass: Record<Tone, string> = {
 };
 
 export function StateDot({ tone, className }: { tone: Tone; className?: string }) {
-  return <span className={cn("inline-block size-1.5 shrink-0 rounded-full", toneClass[tone], className)} />;
+  return <span className={cn("inline-block size-2 shrink-0 tile", toneClass[tone], className)} />;
 }
 
 export function StateLabel({ tone, children }: { tone: Tone; children: string }) {

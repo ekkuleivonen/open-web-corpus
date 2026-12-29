@@ -102,7 +102,7 @@ export function SaveViewDialog({ scope, sql, editing, onClose, onSaved }: SaveVi
                 rows={3}
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
-                className="w-full rounded-[var(--control-radius)] border border-input bg-transparent px-2.5 py-2 text-xs leading-relaxed outline-none focus-visible:border-ring disabled:opacity-50 dark:bg-input/30"
+                className="w-full rounded-[var(--control-radius)] border border-transparent sunk px-3 py-2 text-xs leading-relaxed outline-none disabled:opacity-50"
               />
             </div>
           </fieldset>
@@ -112,10 +112,10 @@ export function SaveViewDialog({ scope, sql, editing, onClose, onSaved }: SaveVi
             </p>
           )}
           <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" variant={taken ? "destructive" : "outline"} disabled={busy || !loaded || !name || Boolean(nameError)}>
+            <Button type="submit" variant={taken ? "destructive" : "default"} disabled={busy || !loaded || !name || Boolean(nameError)}>
               {busy ? "Saving…" : taken ? "Replace view" : "Save view"}
             </Button>
           </DialogFooter>

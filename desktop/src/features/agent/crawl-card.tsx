@@ -172,7 +172,7 @@ const statusTileTone: Record<Tone, string> = {
 };
 
 function StatusTile({ tone }: { tone: Tone }) {
-  return <span aria-hidden="true" className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${statusTileTone[tone]}`} />;
+  return <span aria-hidden="true" className={`inline-block size-2 shrink-0 tile ${statusTileTone[tone]}`} />;
 }
 
 export function CrawlStatusCard({
@@ -198,7 +198,7 @@ export function CrawlStatusCard({
         id={item.id}
         role="alert"
         aria-label="Crawl failed"
-        className="rounded-xl border border-destructive/35 bg-card p-3.5 text-xs"
+        className="rounded-2xl border border-destructive/35 bg-card p-3.5 text-xs"
       >
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-destructive-foreground">Crawl could not start</span>

@@ -132,7 +132,7 @@ export function ResearchHeader() {
         <div
           role="tablist"
           aria-label="Research view"
-          className="inline-flex shrink-0 items-center rounded-[var(--control-radius)] border border-border bg-background p-0.5"
+          className="inline-flex shrink-0 items-center sunk rounded-[7px] p-0.5"
         >
           {RESEARCH_VIEWS.map((item, index) => {
             const selected = active.view === item.id;
@@ -153,7 +153,7 @@ export function ResearchHeader() {
                 className={cn(
                   "inline-flex h-6 cursor-default items-center gap-1.5 rounded-[4px] px-2.5 text-xs transition-colors",
                   selected
-                    ? "bg-secondary font-semibold text-foreground shadow-xs dark:bg-selected"
+                    ? "raised bg-selected font-semibold text-foreground"
                     : "font-medium text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -180,7 +180,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Query failed"
                     title="Query failed"
-                    className="size-1.5 shrink-0 rounded-full bg-destructive"
+                    className="size-2 shrink-0 tile bg-destructive"
                   />
                 )}
                 {item.id === "agent" && agentApproval && (
@@ -188,7 +188,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Approval needed"
                     title="Approval needed"
-                    className="size-1.5 shrink-0 rounded-full bg-warning"
+                    className="size-2 shrink-0 tile bg-warning"
                   />
                 )}
                 {item.id === "agent" && agentWakeup && (
@@ -196,7 +196,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Crawl continuation finished"
                     title="Crawl continuation finished"
-                    className="size-1.5 shrink-0 rounded-full bg-success"
+                    className="size-2 shrink-0 tile bg-success"
                   />
                 )}
                 {item.id === "agent" && agentWatching && (
@@ -204,7 +204,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Watching crawl"
                     title="Watching crawl"
-                    className="size-1.5 shrink-0 rounded-full bg-info"
+                    className="size-2 shrink-0 tile bg-info"
                   />
                 )}
               </button>

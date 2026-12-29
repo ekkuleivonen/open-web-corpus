@@ -220,8 +220,8 @@ export function CrawlForm({ initial, draft, submit, cancel, pending, error }: Pr
             {String(error)}
           </p>}
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
-            <Button type="submit" size="sm" className="transition-all disabled:delay-150" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
+            <Button type="button" variant="outline" onClick={cancel}>Cancel</Button>
+            <Button type="submit" className="transition-all disabled:delay-150" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
               {pending ? "Requesting…" : "Request crawl"}
             </Button>
           </div>

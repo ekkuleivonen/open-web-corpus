@@ -86,7 +86,8 @@ export function CrawlTileMeter({
 }: CrawlTileMeterProps) {
   const totalTiles = tiles ?? (size === "sm" ? 16 : 50);
   const { indexedTiles, awaitingTiles } = computeCrawlTiles(indexed, awaiting, captured, places, limit, active, totalTiles);
-  const cellClass = size === "sm" ? "size-[5px] rounded-[1px]" : "size-[7px] rounded-[1.5px]";
+  const cellSize = size === "sm" ? "size-[7px]" : "size-[9px]";
+  const cellClass = cn(cellSize, "tile");
   const gapClass = size === "sm" ? "gap-[2px]" : "gap-[3px]";
 
   return (
@@ -110,7 +111,7 @@ export function CrawlTileMeter({
             </span>
           );
         }
-        return <span key={index} className={cn(cellClass, "bg-foreground/[0.08]")} />;
+        return <span key={index} className={cn(cellSize, "slot")} />;
       })}
     </span>
   );
@@ -121,7 +122,7 @@ export function TileBar({ share }: { share: number }) {
   return (
     <span aria-hidden="true" data-tile-bar={lit} className="inline-flex shrink-0 gap-[2px]">
       {Array.from({ length: 20 }, (_, index) => (
-        <span key={index} className={cn("size-[5px] rounded-[1px]", index < lit ? "bg-foreground/90" : "bg-foreground/[0.08]")} />
+        <span key={index} className={cn("size-[7px]", index < lit ? "tile bg-foreground/90" : "slot")} />
       ))}
     </span>
   );
@@ -305,7 +306,7 @@ export function CoverageStamp({
               <span
                 key={index}
                 className={cn(
-                  "size-[5px] rounded-[1px]",
+                  "size-[7px] tile",
                   warningTone ? "bg-warning/85" : hasIndexingGap ? "bg-foreground/80" : "bg-foreground/70",
                 )}
               />
@@ -316,7 +317,7 @@ export function CoverageStamp({
             return (
               <span
                 key={index}
-                className="relative size-[5px] overflow-hidden rounded-[1px] bg-warning/25"
+                className="relative size-[7px] overflow-hidden tile bg-warning/25"
               >
                 <span
                   className="absolute inset-0 bg-warning animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-60"
@@ -329,8 +330,8 @@ export function CoverageStamp({
             <span
               key={index}
               className={cn(
-                "size-[5px] rounded-[1px]",
-                warningTone ? "bg-warning/20" : "bg-foreground/[0.09]",
+                "size-[7px]",
+                warningTone ? "tile bg-warning/20" : "slot",
               )}
             />
           );
@@ -399,7 +400,7 @@ export function PeerClusterTiles({
           return (
             <span
               key={index}
-              className="size-[5px] rounded-[1px] bg-foreground animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-35"
+              className="size-[7px] tile bg-foreground animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-35"
               style={{ ["--cell-duration" as string]: `${pulse.duration}s`, animationDelay: `${pulse.delay}s` }}
             />
           );
@@ -411,7 +412,7 @@ export function PeerClusterTiles({
             <span
               key={index}
               className={cn(
-                "size-[5px] rounded-[1px]",
+                "size-[7px] tile",
                 index === 0
                   ? "bg-info"
                   : "bg-info/60 animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-35",
@@ -429,7 +430,7 @@ export function PeerClusterTiles({
           return (
             <span
               key={index}
-              className={cn("size-[5px] rounded-[1px]", index === 0 ? "bg-warning" : "bg-warning/25")}
+              className={cn("size-[7px] tile", index === 0 ? "bg-warning" : "bg-warning/25")}
             />
           );
         }
@@ -438,24 +439,24 @@ export function PeerClusterTiles({
           return (
             <span
               key={index}
-              className={cn("size-[5px] rounded-[1px]", index === 0 ? "bg-destructive" : "bg-destructive/20")}
+              className={cn("size-[7px] tile", index === 0 ? "bg-destructive" : "bg-destructive/20")}
             />
           );
         }
 
         if (state === "idle") {
-          return <span key={index} className="size-[5px] rounded-[1px] bg-foreground/15" />;
+          return <span key={index} className="size-[7px] tile bg-foreground/15" />;
         }
 
         if (index === 0) {
-          return <span key={index} className="size-[5px] rounded-[1px] bg-success" />;
+          return <span key={index} className="size-[7px] tile bg-success" />;
         }
 
         if (index < litPeers) {
           if (crawling) {
             const pulse = PEER_PULSE[(index - 1) % PEER_PULSE.length];
             return (
-              <span key={index} className="relative size-[5px] overflow-hidden rounded-[1px] bg-foreground/30">
+              <span key={index} className="relative size-[7px] overflow-hidden tile bg-foreground/30">
                 <span
                   className="absolute inset-0 bg-foreground/85 animate-[owc-cell_var(--cell-duration)_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-50"
                   style={{ ["--cell-duration" as string]: `${pulse.duration}s`, animationDelay: `${pulse.delay}s` }}
@@ -463,10 +464,10 @@ export function PeerClusterTiles({
               </span>
             );
           }
-          return <span key={index} className="size-[5px] rounded-[1px] bg-foreground/60" />;
+          return <span key={index} className="size-[7px] tile bg-foreground/60" />;
         }
 
-        return <span key={index} className="size-[5px] rounded-[1px] bg-foreground/[0.11]" />;
+        return <span key={index} className="size-[7px] slot" />;
       })}
     </span>
   );

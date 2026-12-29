@@ -461,19 +461,19 @@ test("ResearchHeader stays on top, Browse owns its toolbar with Back to Start Pa
   assert.equal(ui.inputs().length, 1);
 
   const submitButton = () => document.querySelector('form[role="search"] button[type="submit"]');
-  assert.equal(submitButton().textContent.trim(), "Go");
+  assert.equal(submitButton().getAttribute("aria-label"), "Go");
   await act(async () => {
     const target = ui.input();
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "pricing");
     target.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  assert.equal(submitButton().textContent.trim(), "Go");
+  assert.equal(submitButton().getAttribute("aria-label"), "Go");
   await act(async () => {
     const target = ui.input();
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "acme.example/pricing");
     target.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  assert.equal(submitButton().textContent.trim(), "Go");
+  assert.equal(submitButton().getAttribute("aria-label"), "Go");
 
   await ui.submit("pricing");
   assert.ok(ui.headerInput() === null);

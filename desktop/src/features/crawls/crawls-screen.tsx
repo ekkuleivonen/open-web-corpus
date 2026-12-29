@@ -6,7 +6,7 @@ import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorButton, Screen } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
 import type { PeerStatus, Scope } from "@/lib/control";
@@ -59,7 +59,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   function column(key: SortKey, header: string, cell: Column<Crawl>["cell"], align?: "right"): Column<Crawl> {
     return {
       key, header, cell, align, fill: key === "pattern",
-      className: ["status", "collected", "ready"].includes(key) ? "whitespace-normal wrap-anywhere" : undefined,
+      className: key === "status" ? "min-w-28 whitespace-normal" : ["collected", "ready"].includes(key) ? "whitespace-normal wrap-anywhere" : undefined,
       sort: {
         direction: sort?.key !== key ? undefined : sort.descending ? "descending" : "ascending",
         toggle: () => change({ sort: { key, descending: sort?.key === key && !sort.descending } }),
@@ -96,7 +96,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       }
     >
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
-        <Input type="search" aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="h-7 min-w-28 flex-1 text-xs"
+        <SearchField aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="min-w-28 flex-1"
           value={history.pattern} onChange={(event) => change({ pattern: event.target.value })} />
         <Select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}>
           <option value="">All statuses</option>

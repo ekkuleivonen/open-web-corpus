@@ -2,7 +2,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useOptionalResearch } from "@/app/research";
 import { InspectorSection } from "@/components/layout/screen";
 import { Timestamp } from "@/components/timestamp";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { parseFlags } from "@/features/browse/sql";
 import type { Value } from "@/lib/control";
 import { type CaptureFilters, shortUrl } from "./captures";
@@ -36,13 +36,11 @@ export function CaptureList({ pattern, filters, filter, captures }: Props) {
   const rows = captures.data?.value;
   return (
     <InspectorSection>
-      <Input
-        type="search"
+      <SearchField
         aria-label="Filter URLs"
         placeholder="Filter URLs…"
         value={filters.url}
         onChange={(event) => filter({ ...filters, url: event.target.value })}
-        className="h-7 text-xs"
       />
       {captures.isPending && <p className="text-xs text-muted-foreground">Reading captures…</p>}
       {rows?.length === 0 && (

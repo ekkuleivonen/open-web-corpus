@@ -189,7 +189,7 @@ export function CrawlRequestMeter({ progress, size }: { progress: CrawlRequestPr
 }
 
 export function StatusTile({ tone }: { tone: Tone }) {
-  return <span aria-hidden="true" className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${toneClass[tone]}`} />;
+  return <span aria-hidden="true" className={`inline-block size-2 shrink-0 tile ${toneClass[tone]}`} />;
 }
 
 export function crawlRequestTone(progress: CrawlRequestProgress): Tone {
