@@ -41,7 +41,7 @@
       color-scheme: dark;
       --font-sans: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-      --edge: clamp(20px, 5.5vw, 96px);
+      --edge: max(clamp(20px, 5.5vw, 96px), (100vw - 1640px) / 2);
       --yellow: #f2c14e;
       --bg: #1f2024;
       --panel: #2a2c31;
@@ -110,6 +110,8 @@
 
     .top .logo {
       display: flex;
+      margin: -12px;
+      padding: 12px;
     }
 
     .logo-svg {
@@ -124,6 +126,8 @@
     }
 
     .top nav a {
+      margin: -14px 0;
+      padding: 14px 0;
       color: #d0d0d4;
       font-size: 14.5px;
       font-weight: 500;
@@ -484,7 +488,7 @@
 
     .edits del {
       background: linear-gradient(var(--coral), var(--coral)) 0 58% / 100% 0.075em no-repeat;
-      color: #7d7e85;
+      color: #8d8e95;
       text-decoration: none;
       transition: background-size 0.7s ease-out;
     }
@@ -495,11 +499,6 @@
 
     .edits ins {
       text-decoration: none;
-      transition: opacity 0.5s ease 0.35s;
-    }
-
-    .edits .waiting ins {
-      opacity: 0;
     }
 
     .who {
@@ -556,10 +555,10 @@
     }
 
     .result pre {
-      margin: 0 0 18px;
-      overflow-x: auto;
+      margin: 0 0 26px;
       color: #a5a6ac;
       font: inherit;
+      white-space: pre-wrap;
     }
 
     .result pre b {
@@ -619,9 +618,9 @@
     }
 
     main > section .hint {
-      margin-top: 14px;
-      color: var(--muted);
-      font: 15px/1.5 var(--font-sans);
+      margin-bottom: 12px;
+      color: var(--fg);
+      font: 550 17px/1.4 var(--font-sans);
     }
 
     .found {
@@ -691,8 +690,17 @@
       mask-image: linear-gradient(transparent, #000 20%, #000 88%, transparent);
     }
 
+    .beach-scene::after {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(rgba(31, 32, 36, 0.72) 26%, transparent 46%);
+      content: "";
+      pointer-events: none;
+    }
+
     .beach-scene .text {
       position: absolute;
+      z-index: 1;
       top: 5.5%;
       left: var(--edge);
       right: var(--edge);
@@ -892,6 +900,17 @@
       }
     }
 
+    @media (scripting: none) {
+      .proof .text {
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: subgrid;
+      }
+      .proof .text h2 {
+        grid-row: 1 / 3;
+      }
+    }
+
     @media (max-width: 1100px) {
       .note,
       .note + .note,
@@ -961,7 +980,10 @@
         font-size: 12px;
       }
       .rows {
-        height: 330px;
+        height: 366px;
+      }
+      .rows button {
+        padding-block: 12px;
       }
       .ways {
         gap: 56px;
@@ -1046,6 +1068,15 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
+      .found {
+        background-color: var(--yellow);
+        box-shadow: 0 0 0 6px var(--yellow);
+        color: var(--ink) !important;
+        animation: none;
+      }
+      .found * {
+        color: inherit !important;
+      }
       html {
         scroll-behavior: auto;
       }
@@ -1106,12 +1137,12 @@
             <span id="copyLabel">Copy</span>
           </button>
         </div>
-        <p class="cta-note" id="installNote">macOS &amp; Linux · paste in Terminal · starts in solo mode</p>
+        <div class="cta-note" id="installNote">macOS &amp; Linux · paste in Terminal · starts in solo mode</div>
         <a class="film-link" id="filmLink" href="https://cdn.elei.io/owc/film-1.mp4">
           <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .92.5l8-5.2a.6.6 0 0 0 0-1l-8-5.2a.6.6 0 0 0-.92.5z"/></svg>
           <span>Watch the film · 4 min</span>
         </a>
-        <p class="runs-on">Runs on macOS and Linux computers</p>
+        <div class="runs-on">Runs on macOS and Linux computers</div>
       </div>
     </section>
 
@@ -1164,12 +1195,13 @@
       <p>No matter how different the sites look, the rows look the same. And you don’t have to decide what the data means until you ask a question.</p>
     </div>
     <div class="result" id="result" hidden>
-      <pre><b>SELECT</b> name, text <b>FROM</b> dom <b>JOIN</b> captures <b>USING</b> (capture_id)
+      <pre><b>SELECT</b> name, text
+<b>FROM</b> dom <b>JOIN</b> captures <b>USING</b> (capture_id)
 <b>WHERE</b> url = 'https://openwebcorpus.org/'
   <b>AND</b> name <b>IN</b> ('h1', 'h2', 'h3', 'p', 'li')
 <b>ORDER BY</b> node_index</pre>
-      <div class="rows"><table><tbody></tbody></table></div>
       <p class="hint">This page, as rows. Pick one to find where it came from.</p>
+      <div class="rows"><table><tbody></tbody></table></div>
     </div>
     <div class="ways">
       <div class="way">
@@ -1324,7 +1356,7 @@ prices go up every year or two.</pre>
           entry.target.classList.remove("waiting");
           cross.unobserve(entry.target);
         });
-      }, { rootMargin: "0px 0px -18% 0px" });
+      }, { rootMargin: "0px 0px -12% 0px" });
       if (!calm.matches) {
         edits.forEach(function (edit) {
           edit.classList.add("waiting");
@@ -1340,12 +1372,16 @@ prices go up every year or two.</pre>
         row.insertCell().textContent = source.localName;
         pick.type = "button";
         pick.textContent = source.textContent.replace(/\s+/g, " ").trim();
+        row.classList.toggle("picked", source.matches("#why h2"));
         pick.addEventListener("click", function () {
           list.querySelectorAll(".picked").forEach(function (other) {
             other.classList.remove("picked");
           });
+          document.querySelectorAll(".found").forEach(function (other) {
+            other.classList.remove("found");
+          });
           row.classList.add("picked");
-          source.classList.remove("found", "waiting");
+          source.classList.remove("waiting");
           source.scrollIntoView({ block: "center" });
           window.requestAnimationFrame(function () {
             source.classList.add("found");
@@ -1406,7 +1442,19 @@ prices go up every year or two.</pre>
           function setMenuOpen(open) {
             installKindMenu.hidden = !open;
             installKindBtn.setAttribute("aria-expanded", String(open));
+            if (open) installKindMenu.querySelector('[aria-checked="true"]').focus();
           }
+          installKindMenu.addEventListener("keydown", function (event) {
+            const all = Array.from(options);
+            const at = all.indexOf(document.activeElement);
+            const to = { ArrowDown: at + 1, ArrowUp: at - 1 + all.length, Home: 0, End: all.length - 1 }[event.key];
+            if (to === undefined) return;
+            event.preventDefault();
+            all[to % all.length].focus();
+          });
+          installKindWrap.addEventListener("focusout", function (event) {
+            if (event.relatedTarget && !installKindWrap.contains(event.relatedTarget)) setMenuOpen(false);
+          });
           installKindBtn.addEventListener("click", function () {
             setMenuOpen(installKindMenu.hidden);
           });
@@ -1425,6 +1473,7 @@ prices go up every year or two.</pre>
               });
               setCopyState("Copy", false);
               setMenuOpen(false);
+              installKindBtn.focus();
             });
           });
           document.addEventListener("click", function (event) {
