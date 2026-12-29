@@ -6,7 +6,7 @@ import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorButton, Screen } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
 import type { PeerStatus, Scope } from "@/lib/control";
@@ -96,7 +96,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       }
     >
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
-        <Input type="search" aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="h-7 min-w-28 flex-1 text-xs"
+        <SearchField aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="min-w-28 flex-1"
           value={history.pattern} onChange={(event) => change({ pattern: event.target.value })} />
         <Select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}>
           <option value="">All statuses</option>

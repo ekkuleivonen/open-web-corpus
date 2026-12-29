@@ -5,7 +5,7 @@ import { useOpenQuery } from "@/app/session";
 import { useOptionalResearch } from "@/app/research";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { control, type OmniboxHit, type Scope } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
@@ -251,7 +251,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <div role="group" aria-label="Links view" className="inline-flex rounded-md border bg-accent p-0.5">
+          <div role="group" aria-label="Links view" className="inline-flex sunk rounded-[7px] p-0.5">
             <Button
               type="button"
               size="xs"
@@ -379,13 +379,12 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
       ) : viewMode === "table" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-panel px-4 py-1.5">
-            <Input
-              type="search"
+            <SearchField
               aria-label="Filter links"
               placeholder="Filter by site, URL or anchor text…"
               value={tableFilter}
               onChange={(event) => setFilterState({ key: targetKey, text: event.target.value })}
-              className="h-7 max-w-sm text-xs"
+              className="max-w-sm"
             />
             <span className="text-[11px] text-muted-foreground tabular-nums">
               {count(allTableEntries.length, "link")}
@@ -393,7 +392,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b bg-panel text-[11px] text-muted-foreground">
+              <thead className="type-label sticky top-0 z-10 border-b bg-table-header">
                 <tr>
                   <th className="px-4 py-1.5 font-medium">Direction</th>
                   <th className="px-3 py-1.5 font-medium">Site</th>

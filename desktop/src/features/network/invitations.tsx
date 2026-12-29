@@ -14,7 +14,7 @@ import { networkLabel } from "@/lib/text";
 
 export function InviteSomeone() {
   return (
-    <Button variant="outline" size="xs" onClick={() => inviting.set(true)}>
+    <Button variant="outline" size="sm" onClick={() => inviting.set(true)}>
       <Mail />
       Invite someone
     </Button>

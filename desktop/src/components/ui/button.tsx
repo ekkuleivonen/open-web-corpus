@@ -19,7 +19,7 @@ const buttonVariants = cva(
           "border-transparent bg-card raised text-foreground hover:bg-selected active:bg-secondary",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 active:bg-secondary/80",
-        segment: "border-transparent text-muted-foreground hover:text-foreground aria-pressed:bg-panel dark:aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-xs",
+        segment: "border-transparent text-muted-foreground hover:text-foreground aria-pressed:raised aria-pressed:bg-selected aria-pressed:text-foreground",
         ghost: "border-transparent text-foreground hover:bg-accent",
         link: "border-transparent text-primary underline decoration-muted-foreground/60 underline-offset-4 hover:decoration-current",
       },

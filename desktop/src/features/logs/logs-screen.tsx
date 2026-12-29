@@ -4,7 +4,7 @@ import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorButton, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Timestamp } from "@/components/timestamp";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useStatus } from "@/features/peer/queries";
 import type { LogEntry, LogLevel } from "@/lib/control";
@@ -73,7 +73,7 @@ function Logs({ generation, network, computer }: { generation: number; network: 
             <option value="">All levels</option>
             {levels.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </Select>
-          <Input type="search" className="h-7 w-40 text-xs" aria-label="Filter recent entries" placeholder="Filter recent entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
+          <SearchField className="w-44" aria-label="Filter recent entries" placeholder="Filter recent entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
           <RefreshButton busy={logs.isFetching} onClick={() => void logs.refetch()} />
           <Button size="sm" variant="outline" onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</Button>
           {selected && <InspectorButton label="entry" open={open} toggle={() => show(!open)} />}

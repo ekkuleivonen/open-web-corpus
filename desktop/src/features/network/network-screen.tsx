@@ -5,7 +5,7 @@ import { useState } from "react";
 import { joiningIn } from "@/app/session";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { Timestamp } from "@/components/timestamp";
 import { TileBar } from "@/components/tile-meters";
 import { WorldMap } from "@/components/world-map";
@@ -95,7 +95,7 @@ function Network({
     <Screen title="Network" subtitle={networkLabel(name, scope.networkId)} actions={<>
       <Button
         type="button"
-        size="xs"
+        size="sm"
         variant="ghost"
         title={`Copy network ID (${scope.networkId})`}
         onClick={() => copyText(scope.networkId)}
@@ -106,7 +106,7 @@ function Network({
       </Button>
       <Button
         type="button"
-        size="xs"
+        size="sm"
         variant="ghost"
         onClick={() => joiningIn.set(scope.generation)}
         className="text-muted-foreground hover:text-foreground"
@@ -211,7 +211,7 @@ function Overview({ view, fleetId, waiting, paste }: { view: NetworkView; fleetI
       </section>
       <section className="space-y-2 border-y py-3" aria-label="Map of contributions">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
+          <div role="group" aria-label="Map metric" className="flex flex-wrap sunk rounded-[7px] p-0.5">
             {(["peers", ...resources] as const).map((key) => (
               <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
                 {names[key]}
@@ -317,7 +317,7 @@ function World({ groups, continents, metric, place, choose }: WorldProps) {
 function Contributions({ reports }: { reports: Report[] }) {
   return <div className="overflow-auto">
     <table className="w-full text-right text-xs whitespace-nowrap [&_td]:py-2 [&_td]:pl-5">
-      <thead className={note}><tr><th className="text-left">Contribution</th><th>Total</th><th>Median per peer</th><th>Peers reporting</th></tr></thead>
+      <thead className="type-label [&_th]:font-medium"><tr><th className="text-left">Contribution</th><th>Total</th><th>Median per peer</th><th>Peers reporting</th></tr></thead>
       <tbody>{resources.map((field) => {
         const { total, values } = readings(reports, field);
         return <tr key={field} className="border-b">
@@ -375,7 +375,7 @@ function Distribution({ reports, connected }: { reports: Report[]; connected: st
       : <p className={note}>No share to compare: {total === null ? "no readings" : "zero reported"}.</p>}
     <p className={note}>{known} of {reports.length} peers reported. {reports.length - known} unknown.{total ? " 1 tile = 5%." : ""}</p>
     <table className="w-full text-right text-xs [&_td]:py-1.5 [&_td]:pl-2">
-      <thead className={note}><tr><th className="text-left">{field === "cpu_millicores" ? "Cores" : "GiB"}</th><th>Peers</th><th>Share of {names[field]}</th></tr></thead>
+      <thead className="type-label [&_th]:font-medium"><tr><th className="text-left">{field === "cpu_millicores" ? "Cores" : "GiB"}</th><th>Peers</th><th>Share of {names[field]}</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.label} className={row.connected ? "bg-accent" : undefined}>
         <th className="text-left font-normal">{row.label}{row.connected && <span className="ml-2 text-xs font-medium text-info-foreground">Connected peer</span>}</th>
         <td>{row.count}</td>
@@ -410,13 +410,12 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
       <div className="mt-3 space-y-2.5">
         {(reports.length > 5 || filter !== "") && (
           <div className="flex items-center gap-2">
-            <Input
-              type="search"
+            <SearchField
               aria-label="Filter peers"
               placeholder="Filter by peer ID, owner, country, version, connection or status…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
-              className="h-7 max-w-sm text-xs"
+              className="max-w-sm"
             />
             {filter !== "" && (
               <Button type="button" size="xs" variant="ghost" onClick={() => setFilter("")}>
@@ -435,7 +434,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
         ) : (
         <div className="overflow-auto">
           <table className="w-full text-right text-xs whitespace-nowrap [&_td]:py-1.5 [&_td]:pl-4">
-            <thead className={note}>
+            <thead className="type-label [&_th]:font-medium">
               <tr>
                 <th className="text-left">Peer</th>
                 <th className="pl-4 text-left">Owner</th>

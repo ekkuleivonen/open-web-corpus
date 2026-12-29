@@ -376,7 +376,7 @@ function BrowseContent({
                               key={chip}
                               type="button"
                               onClick={() => fillBrowseStarter(researchId, chip)}
-                              className="rounded-full bg-secondary px-3.5 py-1.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                              className="rounded-full border border-border/60 bg-secondary/80 px-3 py-1 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             >
                               {chip}
                             </button>

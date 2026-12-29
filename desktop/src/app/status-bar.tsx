@@ -157,7 +157,7 @@ export function StatusBar() {
       <span className="ml-auto flex min-w-0 items-center gap-2.5">
         {actionError && (
           <span role="alert" className="flex min-w-0 items-center gap-1.5 font-sans tracking-normal text-destructive-foreground">
-            <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1px] bg-destructive" />
+            <span aria-hidden="true" className="inline-block size-2 shrink-0 tile bg-destructive" />
             <span className="min-w-0 truncate">{actionError.message}</span>
             <button
               type="button"

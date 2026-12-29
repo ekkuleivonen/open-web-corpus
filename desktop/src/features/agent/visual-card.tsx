@@ -192,13 +192,13 @@ export function VisualCard({
     <section
       aria-label={visual.title}
       data-expanded={expanded ? "true" : "false"}
-      className="flex flex-col overflow-hidden rounded-xl border bg-card text-card-foreground"
+      className="flex flex-col overflow-hidden rounded-2xl border bg-card text-card-foreground"
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
         <h3 className="min-w-0 truncate text-[13px] font-medium">{visual.title}</h3>
         <div className="flex shrink-0 items-center gap-1.5">
           {primaryLabel && (
-            <div role="group" aria-label="Visualisation view" className="flex rounded-md border bg-accent p-0.5">
+            <div role="group" aria-label="Visualisation view" className="flex sunk rounded-[7px] p-0.5">
               <Button
                 type="button"
                 size="xs"

@@ -140,7 +140,7 @@ function CrawlOutputRow({
             {tone !== "info" && (
               <span
                 aria-hidden="true"
-                className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${
+                className={`inline-block size-2 shrink-0 tile ${
                   tone === "success" ? "bg-success" : "bg-destructive"
                 }`}
               />

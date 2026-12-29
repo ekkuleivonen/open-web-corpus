@@ -53,7 +53,7 @@ function ResearchStatusIndicator({ research, isActive }: { research: Research; i
       <span
         aria-label="Approval needed"
         title="Approval needed"
-        className="size-1.5 shrink-0 rounded-full bg-warning"
+        className="size-2 shrink-0 tile bg-warning"
       />
     );
   }
@@ -62,7 +62,7 @@ function ResearchStatusIndicator({ research, isActive }: { research: Research; i
       <span
         aria-label="Crawl continuation finished"
         title="Crawl continuation finished"
-        className="size-1.5 shrink-0 rounded-full bg-success"
+        className="size-2 shrink-0 tile bg-success"
       />
     );
   }
@@ -71,7 +71,7 @@ function ResearchStatusIndicator({ research, isActive }: { research: Research; i
       <span
         aria-label="Watching crawl"
         title="Watching crawl"
-        className="size-1.5 shrink-0 rounded-full bg-info"
+        className="size-2 shrink-0 tile bg-info"
       />
     );
   }
@@ -80,7 +80,7 @@ function ResearchStatusIndicator({ research, isActive }: { research: Research; i
       <span
         aria-label="Query failed"
         title="Query failed"
-        className="size-1.5 shrink-0 rounded-full bg-destructive"
+        className="size-2 shrink-0 tile bg-destructive"
       />
     );
   }

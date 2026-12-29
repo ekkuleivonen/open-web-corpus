@@ -7,7 +7,7 @@ import { useOptionalResearch } from "@/app/research";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/ui/input";
 import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
@@ -330,7 +330,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           {showEmbeddedPill ? (
-            <div role="tablist" aria-label="Indexed tables" className="flex shrink-0 rounded-md border bg-accent p-0.5">
+            <div role="tablist" aria-label="Indexed tables" className="flex shrink-0 sunk rounded-[7px] p-0.5">
               <Button
                 type="button"
                 size="xs"
@@ -382,13 +382,12 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="search"
+          <SearchField
             aria-label="Filter these rows"
             placeholder="Filter these rows…"
             value={filterText}
             onChange={(event) => setFilterState({ key: filterKey, text: event.target.value })}
-            className="h-7 w-44 text-xs"
+            className="w-48"
           />
           {rows.length > 0 && (
             <Button
@@ -411,7 +410,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           )}
           <Button
             type="button"
-            size="sm"
+            size="xs"
             variant="outline"
             onClick={(event) => {
               const sql = rowsDraftSql(hit.site, capture.id, activeTable);

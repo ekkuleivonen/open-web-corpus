@@ -180,7 +180,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Query failed"
                     title="Query failed"
-                    className="size-1.5 shrink-0 rounded-full bg-destructive"
+                    className="size-2 shrink-0 tile bg-destructive"
                   />
                 )}
                 {item.id === "agent" && agentApproval && (
@@ -188,7 +188,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Approval needed"
                     title="Approval needed"
-                    className="size-1.5 shrink-0 rounded-full bg-warning"
+                    className="size-2 shrink-0 tile bg-warning"
                   />
                 )}
                 {item.id === "agent" && agentWakeup && (
@@ -196,7 +196,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Crawl continuation finished"
                     title="Crawl continuation finished"
-                    className="size-1.5 shrink-0 rounded-full bg-success"
+                    className="size-2 shrink-0 tile bg-success"
                   />
                 )}
                 {item.id === "agent" && agentWatching && (
@@ -204,7 +204,7 @@ export function ResearchHeader() {
                     role="img"
                     aria-label="Watching crawl"
                     title="Watching crawl"
-                    className="size-1.5 shrink-0 rounded-full bg-info"
+                    className="size-2 shrink-0 tile bg-info"
                   />
                 )}
               </button>

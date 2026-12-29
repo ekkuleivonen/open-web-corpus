@@ -809,7 +809,7 @@ export function AgentScreen({
                                 type="button"
                                 title={chip.title}
                                 onClick={() => handleStarterPick(chip.prompt)}
-                                className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                className="rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                               >
                                 {chip.label}
                               </button>
@@ -819,7 +819,7 @@ export function AgentScreen({
                                 key={starter}
                                 type="button"
                                 onClick={() => handleStarterPick(starter)}
-                                className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                className="rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                               >
                                 {starter}
                               </button>
@@ -832,7 +832,7 @@ export function AgentScreen({
                             key={starter}
                             type="button"
                             onClick={() => handleStarterPick(starter)}
-                            className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            className="rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                           >
                             {starter}
                           </button>

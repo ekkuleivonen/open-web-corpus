@@ -268,7 +268,7 @@ function ViewEntry({ view, expanded, onToggle, onPreview, onInspect, onInsert }:
             <span
               title={view.error}
               aria-label={`Broken view ${qualified}`}
-              className="ml-auto inline-block size-1.5 shrink-0 rounded-[1.5px] bg-destructive group-hover/entry:opacity-0 group-focus-within/entry:opacity-0"
+              className="ml-auto inline-block size-2 shrink-0 tile bg-destructive group-hover/entry:opacity-0 group-focus-within/entry:opacity-0"
             />
           ) : (
             <span className="ml-auto font-sans text-[11px] text-muted-foreground tabular-nums group-hover/entry:opacity-0 group-focus-within/entry:opacity-0">
