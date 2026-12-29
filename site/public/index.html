@@ -28,11 +28,21 @@
       "url": "https://openwebcorpus.org/"
     }
   </script>
+  <link rel="preload" href="home/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <style>
+    @font-face {
+      font-family: "Schibsted Grotesk";
+      src: url("home/schibsted-grotesk.woff2") format("woff2");
+      font-weight: 400 900;
+      font-display: swap;
+    }
+
     :root {
       color-scheme: dark;
-      --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
+      --font-sans: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --edge: clamp(20px, 5.5vw, 96px);
+      --yellow: #f2c14e;
       --bg: #1f2024;
       --panel: #2a2c31;
       --well: #1a1b1e;
@@ -95,9 +105,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      max-width: 1240px;
-      margin: 0 auto;
-      padding: 20px 32px;
+      padding: 20px var(--edge);
     }
 
     .top .logo {
@@ -389,56 +397,259 @@
       height: auto;
     }
 
-    .reading,
-    footer {
-      width: calc(100% - 48px);
-      max-width: 1072px;
-      margin: 0 auto;
-    }
-
     h2,
     h3,
     p {
       text-wrap: pretty;
     }
 
+    main > section h2 {
+      margin: 0;
+      font-size: clamp(42px, 6.6vw, 104px);
+      font-weight: 700;
+      line-height: 0.98;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+
+    main > section p {
+      margin: 0;
+      color: var(--text);
+      font-size: clamp(18px, 1.32vw, 24px);
+      line-height: 1.55;
+    }
+
+    main > section .text p + p {
+      margin-top: 1em;
+    }
+
+    main > section,
+    footer {
+      padding-inline: var(--edge);
+    }
+
+    main > img,
+    .beach {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .open {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 32px 6vw;
+      align-items: end;
+      padding-top: clamp(90px, 12vw, 190px);
+    }
+
+    .queue,
+    .neighbours {
+      margin-top: clamp(-20px, -1vw, 0px);
+      -webkit-mask-image: linear-gradient(transparent, #000 24%, #000 84%, transparent);
+      mask-image: linear-gradient(transparent, #000 24%, #000 84%, transparent);
+    }
+
+    .edits {
+      margin: 0;
+      padding: 0;
+      font-size: clamp(25px, 2.85vw, 50px);
+      font-weight: 600;
+      line-height: 1.14;
+      letter-spacing: -0.025em;
+      list-style: none;
+    }
+
+    .edits li + li {
+      margin-top: 0.42em;
+    }
+
+    .edits del {
+      background: linear-gradient(var(--coral), var(--coral)) 0 58% / 100% 0.075em no-repeat;
+      color: #7d7e85;
+      text-decoration: none;
+      transition: background-size 0.7s ease-out;
+    }
+
+    .edits .waiting del {
+      background-size: 0 0.075em;
+    }
+
+    .edits ins {
+      text-decoration: none;
+      transition: opacity 0.5s ease 0.35s;
+    }
+
+    .edits .waiting ins {
+      opacity: 0;
+    }
+
+    .who {
+      max-width: 900px;
+      margin: clamp(70px, 8vw, 130px) 0 0 auto;
+    }
+
+    .who div {
+      display: grid;
+      grid-template-columns: 210px minmax(0, 1fr);
+      padding-block: 20px;
+    }
+
+    .who dt {
+      font-size: 25px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .who dd {
+      margin: 0;
+      color: var(--text);
+      font-size: clamp(18px, 1.32vw, 24px);
+      line-height: 1.55;
+    }
+
+    main > section .aside {
+      max-width: 900px;
+      margin: 26px 0 0 auto;
+      padding-left: 210px;
+      color: var(--muted);
+      font-size: 16px;
+    }
+
+    .proof {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+      gap: 0 6vw;
+      align-items: start;
+      padding-top: clamp(110px, 14vw, 230px);
+    }
+
+    .proof h2 {
+      margin-bottom: 34px;
+    }
+
+    .proof .text p {
+      max-width: 30em;
+    }
+
+    .result {
+      font: clamp(13px, 0.92vw, 16px)/1.6 var(--font-mono);
+    }
+
+    .result pre {
+      margin: 0 0 18px;
+      overflow-x: auto;
+      color: #a5a6ac;
+      font: inherit;
+    }
+
+    .result pre b {
+      color: #ee8a72;
+      font-weight: 400;
+    }
+
+    .rows {
+      height: 420px;
+      overflow: auto;
+      border-block: 1px solid rgba(255, 255, 255, 0.2);
+      overscroll-behavior: contain;
+    }
+
+    .rows table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    .rows td {
+      padding: 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      color: #8f9097;
+    }
+
+    .rows td:first-child {
+      width: 48px;
+      padding-left: 8px;
+    }
+
+    .rows button {
+      display: block;
+      width: 100%;
+      padding: 6px 8px 6px 0;
+      overflow: hidden;
+      border: 0;
+      background: none;
+      color: #dddbd6;
+      font: inherit;
+      text-align: left;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .rows button:focus-visible {
+      outline-offset: -2px;
+    }
+
+    .rows tr:hover > td,
+    .rows .picked > td,
+    .rows tr:hover button,
+    .rows .picked button {
+      background: var(--yellow);
+      color: var(--ink);
+    }
+
+    main > section .hint {
+      margin-top: 14px;
+      color: var(--muted);
+      font: 15px/1.5 var(--font-sans);
+    }
+
+    .found {
+      animation: found 2.6s ease-out;
+    }
+
+    @keyframes found {
+      0%, 60% {
+        background-color: var(--yellow);
+        box-shadow: 0 0 0 6px var(--yellow);
+        color: var(--ink);
+      }
+    }
+
     .ways {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 28px;
-      margin-top: 48px;
+      grid-column: 1 / -1;
+      grid-template-columns: inherit;
+      gap: inherit;
+      margin-top: clamp(80px, 9vw, 140px);
     }
 
     .way {
       display: flex;
       flex-direction: column;
-      padding: 30px 30px 26px;
-      border-radius: 20px;
-      background: var(--panel);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
     }
 
-    .way h3 {
+    .way h3,
+    .note h3 {
       margin: 0 0 12px;
-      font-size: 25px;
-      font-weight: 600;
+      font-size: 27px;
+      font-weight: 700;
       line-height: 1.15;
-      letter-spacing: -0.035em;
+      letter-spacing: -0.022em;
     }
 
-    .reading .way p {
-      font-size: 16px;
-      line-height: 1.6;
+    main > section .way p,
+    main > section .note p {
+      font-size: clamp(17px, 1.18vw, 21px);
     }
 
     .way .shell {
       flex: 1;
-      margin: 22px 0 16px;
-      padding: 18px 20px;
+      margin: 24px 0 20px;
       overflow: auto;
-      border-radius: 12px;
-      background: var(--well);
-      font: 12.5px/1.75 var(--font-mono);
+      font: 13px/1.75 var(--font-mono);
     }
 
     .way .shell b {
@@ -451,171 +662,109 @@
       font-style: normal;
     }
 
-    .reading .way .more {
-      font-size: 15px;
+    main > .beach-scene {
+      position: relative;
+      margin-top: clamp(100px, 12vw, 190px);
+      padding: 0;
     }
 
-    .reading section {
-      padding-top: clamp(56px, 7.5vw, 104px);
+    .beach {
+      -webkit-mask-image: linear-gradient(transparent, #000 20%, #000 88%, transparent);
+      mask-image: linear-gradient(transparent, #000 20%, #000 88%, transparent);
     }
 
-    .lead {
+    .beach-scene .text {
+      position: absolute;
+      top: 5.5%;
+      left: var(--edge);
+      right: var(--edge);
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
-      gap: 28px 60px;
-      align-items: center;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 0 6vw;
     }
 
-    .lead.flip {
-      grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    .beach-scene h2 {
+      grid-row: 1 / 3;
     }
 
-    .lead.flip > div {
-      order: 2;
+    .beach-scene .text p {
+      color: #dddbd6;
     }
 
-    .reading h2 {
-      margin: 0 0 20px;
-      font-size: clamp(29px, 3.2vw, 40px);
-      font-weight: 600;
-      line-height: 1.15;
-      letter-spacing: -0.035em;
-      text-wrap: balance;
+    #sharing {
+      padding-top: clamp(60px, 7vw, 110px);
     }
 
-    .reading p {
-      margin: 0;
-      color: var(--text);
-      font-size: 17px;
-      line-height: 1.65;
+    main > .village-scene {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      padding-top: clamp(80px, 9vw, 150px);
+      overflow: hidden;
     }
 
-    .reading p + p {
-      margin-top: 16px;
+    .village-scene .text {
+      display: grid;
+      grid-column: 1 / -1;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 0 6vw;
+      align-items: end;
     }
 
-    .still {
-      display: block;
-      width: 100%;
+    .board {
+      grid-row: 2 / 4;
+      grid-column: 1 / -1;
+      width: calc(100% + 2 * var(--edge));
       height: auto;
-      aspect-ratio: 16 / 10;
-      border-radius: 20px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
-      object-fit: cover;
+      margin: -7vw calc(-1 * var(--edge)) 0;
+      -webkit-mask-image: linear-gradient(#000 80%, transparent 99%);
+      mask-image: linear-gradient(#000 80%, transparent 99%);
     }
 
-    .points {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 36px 44px;
-      margin-top: 48px;
+    .note {
+      position: relative;
+      grid-row: 2;
+      grid-column: 1 / 4;
+      margin-top: 11vw;
     }
 
-    .point::before {
-      display: block;
-      width: 17px;
-      height: 17px;
-      margin-bottom: 16px;
-      border-radius: 5px;
-      background: var(--tile);
-      box-shadow: inset 0 2px 1px rgba(255, 255, 255, 0.25), inset 0 -2px 2px rgba(0, 0, 0, 0.18);
-      content: "";
+    .note + .note {
+      grid-column: 10 / 13;
     }
 
-    .point h3 {
-      margin: 0 0 8px;
-      font-size: 18px;
-      font-weight: 550;
-      letter-spacing: -0.015em;
+    .note + .note + .note {
+      grid-row: 4;
+      grid-column: 5 / 9;
+      margin-top: -3vw;
     }
 
-    .reading .point p {
-      font-size: 16px;
-      line-height: 1.6;
+    .end {
+      padding-top: clamp(110px, 13vw, 210px);
+      padding-bottom: clamp(70px, 8vw, 130px);
     }
 
-    .reading .point p + p {
-      margin-top: 12px;
+    .end h2 {
+      margin-bottom: 30px;
     }
 
-    .shift {
-      width: 100%;
-      margin-top: 52px;
-      border-spacing: 0;
-      font-size: 17px;
-      line-height: 1.4;
-      text-align: left;
+    .end p {
+      max-width: 36em;
     }
 
-    .shift th,
-    .shift td {
-      width: 50%;
-      padding: 17px 28px;
+    .end p + p {
+      margin-top: 1em;
     }
 
-    .shift th {
-      padding-block: 20px 14px;
-      font-size: 15px;
-      font-weight: 550;
+    .end .cta-cli {
+      margin-top: 36px;
     }
 
-    .shift td {
-      border-top: 1px solid rgba(255, 255, 255, 0.09);
-    }
-
-    .shift :first-child:is(th, td) {
-      padding-left: 0;
-      color: var(--muted);
-    }
-
-    .shift :last-child:is(th, td) {
-      background: var(--panel);
-    }
-
-    .shift th:last-child {
-      border-radius: 20px 20px 0 0;
-    }
-
-    .shift tr:last-child td:last-child {
-      border-radius: 0 0 20px 20px;
-    }
-
-    .shift td:last-child {
-      font-weight: 550;
-    }
-
-    .reading .aside {
-      margin-top: 40px;
-      color: var(--muted);
-      font-size: 15px;
-    }
-
-    .reading .join {
-      margin-top: clamp(64px, 8vw, 112px);
-      padding: clamp(40px, 5vw, 64px) 24px;
-      border-radius: 24px;
-      background: var(--panel);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-      text-align: center;
-    }
-
-    .reading .join p {
-      max-width: 62ch;
-      margin-inline: auto;
-    }
-
-    .join .cta-cli {
-      margin-top: 30px;
-    }
-
-    .reading .join .go {
+    main > .end .go {
       display: flex;
       flex-wrap: wrap;
-      align-items: center;
-      justify-content: center;
-      gap: 14px 28px;
+      gap: 12px 30px;
       margin-top: 30px;
-      font-size: 15.5px;
+      font-size: 17px;
     }
 
     footer {
@@ -623,8 +772,7 @@
       flex-wrap: wrap;
       justify-content: space-between;
       gap: 14px 24px;
-      margin-top: 40px;
-      padding: 28px 0 44px;
+      padding-block: 28px 44px;
       color: var(--muted);
       font-size: 14px;
     }
@@ -726,70 +874,102 @@
       }
     }
 
+    @media (max-width: 1100px) {
+      .note,
+      .note + .note,
+      .note + .note + .note {
+        grid-row: auto;
+        grid-column: 1 / -1;
+        max-width: 34em;
+        margin-top: 30px;
+      }
+      .board {
+        grid-row: 2;
+        margin-top: -3vw;
+      }
+    }
+
     @media (max-width: 860px) {
-      .reading,
-      footer {
-        width: calc(100% - 32px);
+      main > section p,
+      .who dd {
+        font-size: 17.5px;
+      }
+      .open,
+      .proof,
+      .ways,
+      .beach-scene .text,
+      .village-scene .text {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .open {
+        gap: 24px;
+      }
+      .proof h2,
+      .beach-scene h2,
+      .village-scene h2 {
+        margin-bottom: 24px;
+      }
+      main > img,
+      .beach {
+        height: 74vw;
+        min-height: 330px;
+        object-fit: cover;
+      }
+      .queue {
+        object-position: 66% 50%;
+      }
+      .neighbours {
+        object-position: 22% 50%;
+      }
+      .beach {
+        object-position: 45% 50%;
+      }
+      .edits ins {
+        display: block;
+      }
+      .edits li + li {
+        margin-top: 0.8em;
+      }
+      .who div {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+        padding-block: 14px;
+      }
+      main > section .aside {
+        padding-left: 0;
+      }
+      .result {
+        margin-top: 44px;
+        font-size: 12px;
+      }
+      .rows {
+        height: 330px;
       }
       .ways {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 16px;
-        margin-top: 30px;
-      }
-      .way {
-        padding: 24px 20px 22px;
+        gap: 56px;
       }
       .way .shell {
-        padding: 14px 16px;
-        font-size: 11.5px;
+        font-size: 12px;
         white-space: pre-wrap;
       }
-      .lead,
-      .lead.flip {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 26px;
+      .beach-scene {
+        display: flex;
+        flex-direction: column-reverse;
       }
-      .lead > div,
-      .lead.flip > div {
-        order: -1;
+      .beach-scene .text {
+        position: static;
+        padding-inline: var(--edge);
       }
-      .still {
-        border-radius: 16px;
-      }
-      .shift {
-        margin-top: 32px;
-        font-size: 15px;
-      }
-      .shift th,
-      .shift td {
-        padding: 13px 14px;
-      }
-      .points {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 26px;
-        margin-top: 30px;
-      }
-      .point {
-        position: relative;
-        padding-left: 33px;
-      }
-      .point::before {
-        position: absolute;
-        top: 4px;
-        left: 0;
-        margin: 0;
-      }
-      .reading .join {
-        padding-inline: 20px;
-      }
-      .reading .join .go {
-        flex-direction: column;
+      .board {
+        width: 172%;
+        max-width: none;
+        margin: 10px -36% 0;
       }
     }
 
     @media (max-width: 720px) {
       .top {
-        padding: 16px 20px;
+        padding: 16px var(--edge);
       }
       .top .logo-svg {
         height: 19px;
@@ -851,6 +1031,7 @@
         scroll-behavior: auto;
       }
       *, *::before, *::after {
+        animation-duration: 0.01ms !important;
         transition-duration: 0.01ms !important;
       }
     }
@@ -933,55 +1114,45 @@
     </figure>
   </div>
 
-  <div class="reading">
-    <section id="why">
-      <div class="lead">
-        <div>
-          <h2>Rethinking how we get web data</h2>
-          <p>Today, every question starts from zero. Someone decides which fields they need, writes a scraper, fetches the pages and throws most of them away.</p>
-          <p>The next question, or the next team, starts all over again. Often with the exact same pages.</p>
-        </div>
-        <img class="still" src="home/queue.jpg" width="1600" height="900" loading="lazy" alt="A long queue of vehicles, each collecting its own copy of the same web page">
-      </div>
-      <table class="shift">
-        <thead>
-          <tr><th scope="col">Today</th><th scope="col">With Open Web Corpus</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>Decide what you need, then fetch</td><td>Save the page, decide later</td></tr>
-          <tr><td>Keep a few fields</td><td>Keep every element, as rows</td></tr>
-          <tr><td>Fetch again for every new question</td><td>Ask the pages you already have</td></tr>
-          <tr><td>Lose the old version</td><td>Keep every version you save</td></tr>
-          <tr><td>Build your own private pile</td><td>Share the work, and the pages</td></tr>
-        </tbody>
-      </table>
-      <div class="points">
-        <div class="point" style="--tile: var(--coral)">
-          <h3>For people</h3>
-          <p>Ask what a search engine can’t answer, like how a price changed over ten years. It’s free and runs on your own computer.</p>
-        </div>
-        <div class="point" style="--tile: var(--teal)">
-          <h3>For agents</h3>
-          <p>Ask one question across every saved page, instead of opening them one by one. Every answer leads back to its source.</p>
-        </div>
-        <div class="point" style="--tile: var(--blue)">
-          <h3>For teams</h3>
-          <p>Own your collection and its history. There’s no bill per page, and the next question costs no new fetches.</p>
-        </div>
-      </div>
-      <p class="aside">It isn’t for everything: Open Web Corpus doesn’t log in to sites or get past bot checks, and it’s still early.</p>
-    </section>
+  <section class="open" id="why">
+    <h2>Rethinking how we get web data</h2>
+    <div class="text">
+      <p>Today, every question starts from zero. Someone decides which fields they need, writes a scraper, fetches the pages and throws most of them away.</p>
+      <p>The next question, or the next team, starts all over again. Often with the exact same pages.</p>
+    </div>
+  </section>
+  <img class="queue" src="home/queue.jpg" width="2560" height="1300" loading="lazy" alt="A long queue of vehicles, each collecting its own copy of the same web page">
+  <section class="change">
+    <ul class="edits">
+      <li><del>Decide what you need, then fetch.</del> <ins>Save the page, decide later.</ins></li>
+      <li><del>Keep a few fields.</del> <ins>Keep every element, as rows.</ins></li>
+      <li><del>Fetch again for every new question.</del> <ins>Ask the pages you already have.</ins></li>
+      <li><del>Lose the old version.</del> <ins>Keep every version you save.</ins></li>
+      <li><del>Build your own private pile.</del> <ins>Share the work, and the pages.</ins></li>
+    </ul>
+    <dl class="who">
+      <div><dt>For people</dt><dd>Ask what a search engine can’t answer, like how a price changed over ten years. It’s free and runs on your own computer.</dd></div>
+      <div><dt>For agents</dt><dd>Ask one question across every saved page, instead of opening them one by one. Every answer leads back to its source.</dd></div>
+      <div><dt>For teams</dt><dd>Own your collection and its history. There’s no bill per page, and the next question costs no new fetches.</dd></div>
+    </dl>
+    <p class="aside">It isn’t for everything: Open Web Corpus doesn’t log in to sites or get past bot checks, and it’s still early.</p>
+  </section>
 
-    <section id="rows">
-      <div class="lead flip">
-        <div>
-          <h2>Every page becomes rows</h2>
-          <p>A web page looks like a layout to us, but underneath it’s just a stack of tiny elements. We store every element as a row.</p>
-          <p>No matter how different the sites look, the rows look the same. And you don’t have to decide what the data means until you ask a question.</p>
-        </div>
-        <img class="still" src="home/rows.jpg" width="1600" height="900" loading="lazy" alt="A web page coming apart into the rows of a table">
-      </div>
-      <div class="ways">
+  <section class="proof" id="rows">
+    <div class="text">
+      <h2>Every page becomes rows</h2>
+      <p>A web page looks like a layout to us, but underneath it’s just a stack of tiny elements. We store every element as a row.</p>
+      <p>No matter how different the sites look, the rows look the same. And you don’t have to decide what the data means until you ask a question.</p>
+    </div>
+    <div class="result" id="result" hidden>
+      <pre><b>SELECT</b> name, text <b>FROM</b> dom <b>JOIN</b> captures <b>USING</b> (capture_id)
+<b>WHERE</b> url = 'https://openwebcorpus.org/'
+  <b>AND</b> name <b>IN</b> ('h1', 'h2', 'h3', 'p', 'li')
+<b>ORDER BY</b> node_index</pre>
+      <div class="rows"><table><tbody></tbody></table></div>
+      <p class="hint">This page, as rows. Pick one to find where it came from.</p>
+    </div>
+    <div class="ways">
       <div class="way">
         <h3>Write the query yourself</h3>
         <p>The corpus is fully deterministic. No AI reads, sorts or sums up your pages. The same saved pages and the same query give the same rows, every time.</p>
@@ -1001,73 +1172,64 @@ The saved articles tell one story: US Netflix
 prices go up every year or two.</pre>
         <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/running-a-peer.md#ask-with-an-ai-harness">Works with Claude Code, Codex and other agents ↗</a></p>
       </div>
-      </div>
-    </section>
+    </div>
+  </section>
 
-    <section id="history">
-      <div class="lead">
-        <div>
-          <h2>The web doesn’t stay put</h2>
-          <p>Nearly <a href="https://www.pewresearch.org/data-labs/2024/05/17/when-online-content-disappears/">four in ten pages from 2013</a> were gone a decade later.</p>
-          <p>Every time you save a page, the earlier version stays. So you can go back later, and ask old pages completely new questions.</p>
-        </div>
-        <img class="still" src="home/beach.jpg" width="1600" height="900" loading="lazy" alt="Web pages built as sandcastles, with the sea washing the first ones away">
-      </div>
-    </section>
+  <section class="beach-scene" id="history">
+    <img class="beach" src="home/beach.jpg" width="2560" height="1440" loading="lazy" alt="Web pages built as sandcastles, with the sea washing the first ones away">
+    <div class="text">
+      <h2>The web doesn’t stay put</h2>
+      <p>Nearly <a href="https://www.pewresearch.org/data-labs/2024/05/17/when-online-content-disappears/">four in ten pages from 2013</a> were gone a decade later.</p>
+      <p>Every time you save a page, the earlier version stays. So you can go back later, and ask old pages completely new questions.</p>
+    </div>
+  </section>
 
-    <section id="sharing">
-      <div class="lead flip">
-        <div>
-          <h2>We could split the work</h2>
-          <p>Companies, researchers and AI agents all fetch the same public pages into their own private piles, while anyone without a big budget is locked out.</p>
-          <p>If we split the work, anyone can chip in a small slice of spare hardware and benefit from what others have already saved. Nobody owns the whole thing, and nobody can take it away.</p>
-        </div>
-        <img class="still" src="home/neighbours.jpg" width="1600" height="900" loading="lazy" alt="Someone at a window trading tiles with the neighbours over washing lines">
-      </div>
-    </section>
+  <section class="open" id="sharing">
+    <h2>We could split the work</h2>
+    <div class="text">
+      <p>Companies, researchers and AI agents all fetch the same public pages into their own private piles, while anyone without a big budget is locked out.</p>
+      <p>If we split the work, anyone can chip in a small slice of spare hardware and benefit from what others have already saved. Nobody owns the whole thing, and nobody can take it away.</p>
+    </div>
+  </section>
+  <img class="neighbours" src="home/neighbours.jpg" width="2560" height="1250" loading="lazy" alt="Someone at a window trading tiles with the neighbours over washing lines">
 
-    <section id="how-it-works">
-      <div class="lead">
-        <div>
-          <h2>How it works, with nobody in charge</h2>
-          <p>Each computer on a network does a small part of the work. No central computer runs it, and no one decides for the others.</p>
-        </div>
-        <img class="still" src="home/board.jpg" width="1600" height="900" loading="lazy" alt="Six small homes around a square, with a scoreboard that ranks what each one offers">
-      </div>
-      <div class="points">
-        <div class="point" style="--tile: var(--purple)">
-          <h3>Everyone says what they can offer</h3>
-          <p>Each computer posts how much it can offer and how reliably it stays online. From that, they all work out the same ranking of who does what.</p>
-        </div>
-        <div class="point" style="--tile: var(--green)">
-          <h3>Every piece gets copied</h3>
-          <p>A piece only counts as safe once the next computer in the ranking has saved it too. If one goes to sleep, the next one takes over.</p>
-        </div>
-        <div class="point" style="--tile: var(--coral)">
-          <h3>Your question goes to the pieces</h3>
-          <p>It goes out to the computers holding them. Each one handles its own small slice, and the answers come back as one table.</p>
-        </div>
-      </div>
-    </section>
+  <section class="village-scene" id="how-it-works">
+    <div class="text">
+      <h2>How it works, with nobody in charge</h2>
+      <p>Each computer on a network does a small part of the work. No central computer runs it, and no one decides for the others.</p>
+    </div>
+    <img class="board" src="home/board.webp" width="2200" height="1700" loading="lazy" alt="Six small homes around a square, with a scoreboard that ranks what each one offers">
+    <div class="note">
+      <h3>Everyone says what they can offer</h3>
+      <p>Each computer posts how much it can offer and how reliably it stays online. From that, they all work out the same ranking of who does what.</p>
+    </div>
+    <div class="note">
+      <h3>Every piece gets copied</h3>
+      <p>A piece only counts as safe once the next computer in the ranking has saved it too. If one goes to sleep, the next one takes over.</p>
+    </div>
+    <div class="note">
+      <h3>Your question goes to the pieces</h3>
+      <p>It goes out to the computers holding them. Each one handles its own small slice, and the answers come back as one table.</p>
+    </div>
+  </section>
 
-    <section id="get-involved" class="join">
-      <h2>It’s still early</h2>
-      <p>Try it with one page on your own computer, or start a network with people you trust. One global network that everyone can join is the goal, and we’re not there yet.</p>
-      <p>We’d love to hear what you’d like to find out from the web.</p>
-      <div class="cta-cli">
-        <div class="cta-cli-body">
-          <span class="cta-cli-prompt" aria-hidden="true">$</span>
-          <code id="installAgain">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
-        </div>
-        <button type="button" class="copy-btn" id="copyAgain">Copy</button>
+  <section class="end" id="get-involved">
+    <h2>It’s still early</h2>
+    <p>Try it with one page on your own computer, or start a network with people you trust. One global network that everyone can join is the goal, and we’re not there yet.</p>
+    <p>We’d love to hear what you’d like to find out from the web.</p>
+    <div class="cta-cli">
+      <div class="cta-cli-body">
+        <span class="cta-cli-prompt" aria-hidden="true">$</span>
+        <code id="installAgain">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
       </div>
-      <p class="go">
-        <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">Getting started ↗</a>
-        <a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion ↗</a>
-        <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/CONTRIBUTING.md">Contribute to OWC ↗</a>
-      </p>
-    </section>
-  </div>
+      <button type="button" class="copy-btn" id="copyAgain">Copy</button>
+    </div>
+    <p class="go">
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">Getting started ↗</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion ↗</a>
+      <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/CONTRIBUTING.md">Contribute to OWC ↗</a>
+    </p>
+  </section>
   </main>
 
   <footer>
@@ -1135,6 +1297,44 @@ prices go up every year or two.</pre>
           settle();
         });
       }
+
+      const edits = document.querySelectorAll(".edits li");
+      const cross = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.remove("waiting");
+          cross.unobserve(entry.target);
+        });
+      }, { rootMargin: "0px 0px -18% 0px" });
+      if (!calm.matches) {
+        edits.forEach(function (edit) {
+          edit.classList.add("waiting");
+          cross.observe(edit);
+        });
+      }
+
+      const result = document.getElementById("result");
+      const list = result.querySelector("tbody");
+      document.querySelectorAll("h1, h2, h3, p, li").forEach(function (source) {
+        const row = list.insertRow();
+        const pick = document.createElement("button");
+        row.insertCell().textContent = source.localName;
+        pick.type = "button";
+        pick.textContent = source.textContent.replace(/\s+/g, " ").trim();
+        pick.addEventListener("click", function () {
+          list.querySelectorAll(".picked").forEach(function (other) {
+            other.classList.remove("picked");
+          });
+          row.classList.add("picked");
+          source.classList.remove("found", "waiting");
+          source.scrollIntoView({ block: "center" });
+          window.requestAnimationFrame(function () {
+            source.classList.add("found");
+          });
+        });
+        row.insertCell().append(pick);
+      });
+      result.hidden = false;
 
       const copyAgain = document.getElementById("copyAgain");
       copyAgain.addEventListener("click", function () {
