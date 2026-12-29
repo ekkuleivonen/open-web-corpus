@@ -69,7 +69,7 @@ Note that `make lint` enforces **no comments or docstrings** in code, tests, bui
 | `crates/pattern` | Crawl URL pattern parsing, validation and fix suggestions |
 | `crates/update` | GitHub Releases update checking and atomic self-updates |
 | `desktop/` | Tauri + React/TypeScript desktop app (**Browse**, **SQL**, **Agent**, **Network**, **Crawls**) |
-| `site/public/` | Homepage (`index.html`), interactive preview (`preview/`) and install scripts |
+| `site/public/` | Homepage (`index.html`), its pictures and captions (`home/`) and install scripts |
 | `docs/` | User guides, SQL reference, glossary, principles and design docs |
 | `testserver/` | Local Python HTTP test server and fixtures |
 | `testworld/` | Docker-based multi-peer network integration harness (`make world-test`) |
@@ -145,7 +145,7 @@ Avoid `cargo test -p`. It misses these settings, and selecting one package can m
 
 ### Embedded datasets and website
 
-The [homepage](site/public/index.html) runs directly from `site/public`. Edit the example in `site/public/preview/preview.js` and `preview.css`. `make desktop-lint` checks the example’s tiles against the desktop’s and runs its SQL on a temporary peer.
+The [homepage](site/public/index.html) runs directly from `site/public`. The film and the moving village are on `cdn.elei.io/owc/`, because the site can’t send part of a file, which Safari needs to play video. Give a changed video a new name, since browsers keep the old one for a year.
 
 The [desktop logo](desktop/app-icon.svg) uses the letters OWC from Inter ExtraBold (SIL Open Font License).
 

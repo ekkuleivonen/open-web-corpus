@@ -1,0 +1,275 @@
+WEBVTT
+
+00:00:00.350 --> 00:00:03.370
+Have you ever wondered what the
+web would look like if it had been
+
+00:00:03.390 --> 00:00:06.520
+designed for data, instead
+of user interfaces?
+
+00:00:06.830 --> 00:00:10.970
+That question has led me down a few
+rabbit holes over the years—trying to
+
+00:00:10.990 --> 00:00:13.450
+predict winners in Japanese horse racing,
+
+00:00:13.470 --> 00:00:16.690
+looking for underpriced
+cameras on second-hand sites,
+
+00:00:16.710 --> 00:00:20.810
+and even fine-tuning a model to spot
+reasoning fallacies in politicians’
+
+00:00:20.830 --> 00:00:23.800
+speeches, which gave it
+plenty to work with.
+
+00:00:24.190 --> 00:00:27.610
+All that data is sitting right
+there on the public web,
+
+00:00:27.630 --> 00:00:31.960
+except the web was built for people
+clicking through one page at a time.
+
+00:00:32.190 --> 00:00:34.970
+So every single project meant crawling,
+
+00:00:34.990 --> 00:00:37.130
+scraping, parsing…
+
+00:00:37.150 --> 00:00:39.560
+building the same pipeline from scratch.
+
+00:00:40.210 --> 00:00:45.230
+Eventually I got tired of it and tried
+something that felt a bit crazy.
+
+00:00:45.250 --> 00:00:49.870
+A web page looks like a layout to us,
+but underneath it’s just a stack of
+
+00:00:49.890 --> 00:00:51.497
+tiny elements.
+
+00:00:51.517 --> 00:00:54.803
+So I stopped trying to pull
+out specific fields up front,
+
+00:00:54.823 --> 00:00:58.670
+broke pages apart, and stored
+every element as a row.
+
+00:00:58.690 --> 00:01:00.750
+No matter how different the sites look,
+
+00:01:00.770 --> 00:01:04.710
+the rows look the same—and you don’t
+have to decide what the data means
+
+00:01:04.730 --> 00:01:07.150
+until you actually ask a question.
+
+00:01:07.170 --> 00:01:09.737
+That also solves something easy to forget:
+
+00:01:09.757 --> 00:01:11.790
+the web doesn’t stay put.
+
+00:01:11.810 --> 00:01:16.670
+Nearly four in ten pages from
+2013 were gone a decade later.
+
+00:01:16.690 --> 00:01:20.710
+When you keep them as rows, you can
+go back later and ask old snapshots
+
+00:01:20.730 --> 00:01:22.940
+completely new questions.
+
+00:01:23.510 --> 00:01:25.850
+The problem is scale.
+
+00:01:25.870 --> 00:01:29.090
+One page makes hundreds
+to thousands of rows,
+
+00:01:29.110 --> 00:01:31.600
+and the web has hundreds of billions of
+
+00:01:31.870 --> 00:01:32.530
+pages.
+
+00:01:32.550 --> 00:01:35.250
+I started out on my beloved Raspberry Pi,
+
+00:01:35.270 --> 00:01:39.383
+a mini computer, which ran out
+of room almost immediately.
+
+00:01:39.403 --> 00:01:44.450
+So I built some "modest" hardware in
+my closet—three Ryzen 9s with 128
+
+00:01:44.470 --> 00:01:50.850
+gigs of RAM each, and forty terabytes
+of SSD—which also happens to heat
+
+00:01:50.870 --> 00:01:52.157
+the apartment.
+
+00:01:52.177 --> 00:01:55.040
+Before long, that started filling up too.
+
+00:01:55.510 --> 00:01:57.120
+So I looked at moving it to the
+
+00:01:57.390 --> 00:01:57.970
+cloud.
+
+00:01:57.990 --> 00:02:01.303
+Forty terabytes of
+storage is already steep,
+
+00:02:01.323 --> 00:02:03.970
+and then you still need
+a database to index it,
+
+00:02:03.990 --> 00:02:08.370
+servers to crawl with, and proxy IP
+addresses because most sites block
+
+00:02:08.390 --> 00:02:09.890
+data centres.
+
+00:02:09.910 --> 00:02:12.263
+I closed that tab pretty quickly.
+
+00:02:12.283 --> 00:02:16.823
+And the ridiculous part is,
+everyone is doing this alone.
+
+00:02:16.843 --> 00:02:19.410
+Companies, researchers, scraping services,
+
+00:02:19.430 --> 00:02:24.370
+and now AI agents are all fetching the
+exact same public pages into their
+
+00:02:24.390 --> 00:02:29.520
+own private piles, while anyone
+without a big budget is locked out.
+
+00:02:32.190 --> 00:02:36.370
+Most people don’t want a kilowatt
+of servers humming in their closet,
+
+00:02:36.390 --> 00:02:39.130
+and honestly we shouldn’t need them.
+
+00:02:39.150 --> 00:02:42.570
+Behind all those windows are
+laptops with spare disk,
+
+00:02:42.590 --> 00:02:47.690
+desktops idling overnight, maybe a
+Raspberry Pi sitting in a shoe closet.
+
+00:02:47.710 --> 00:02:51.450
+If we split the work across people
+who actually want the data,
+
+00:02:51.470 --> 00:02:55.450
+anyone can chip in a small slice of
+spare hardware and benefit from what
+
+00:02:55.470 --> 00:02:57.370
+others have already captured.
+
+00:02:57.390 --> 00:03:02.010
+Nobody owns the whole thing, nobody
+can take it away—and I just think a
+
+00:03:02.030 --> 00:03:06.120
+world where everyone can use
+public web data is a better one.
+
+00:03:06.790 --> 00:03:09.570
+That’s what Open Web
+Corpus is trying to do,
+
+00:03:09.590 --> 00:03:11.730
+without anyone in charge.
+
+00:03:11.750 --> 00:03:16.050
+Every computer on the network posts
+a simple report of what it can offer
+
+00:03:16.070 --> 00:03:17.680
+and how reliably it stays
+
+00:03:18.030 --> 00:03:18.717
+online.
+
+00:03:18.737 --> 00:03:21.760
+From that board, every
+peer works out the same
+
+00:03:21.990 --> 00:03:25.437
+ranking: who fetches a page,
+who keeps the archive,
+
+00:03:25.457 --> 00:03:27.490
+and who indexes it.
+
+00:03:27.510 --> 00:03:31.650
+Each piece gets copied down the ranking
+and only counts as safe once the
+
+00:03:31.670 --> 00:03:36.050
+next peer saves it, so if someone
+shuts their laptop and goes to bed,
+
+00:03:36.070 --> 00:03:37.840
+the next peer in line picks up the
+
+00:03:38.110 --> 00:03:38.690
+work.
+
+00:03:38.710 --> 00:03:42.050
+Over time the network learns
+which peers are steady,
+
+00:03:42.070 --> 00:03:45.810
+and ends up as reliable as
+the sum of everyone in it.
+
+00:03:45.830 --> 00:03:51.250
+When you ask a big question—plain
+search or SQL—it goes out to the peers
+
+00:03:51.270 --> 00:03:52.930
+holding those pieces.
+
+00:03:52.950 --> 00:03:56.823
+Each one handles its own small
+slice on ordinary hardware,
+
+00:03:56.843 --> 00:04:00.320
+and the answers come back
+together as one table.
+
+00:04:01.090 --> 00:04:05.470
+It’s still early days, and I’m
+figuring a lot of this out as I go.
+
+00:04:05.490 --> 00:04:09.550
+If you’re curious, you can try it
+with one page on your own computer,
+
+00:04:09.570 --> 00:04:12.460
+or join a network and see where it leads.
+

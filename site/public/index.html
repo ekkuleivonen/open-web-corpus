@@ -17,7 +17,7 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Open Web Corpus — The web data browser, surrounded by a network of connected peers">
+  <meta property="og:image:alt" content="Open Web Corpus — The web data browser, above a small village of homes joined by washing lines">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
     {
@@ -33,32 +33,32 @@
       color-scheme: dark;
       --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-
-      --bg: #000000;
-      --fg: #f5f5f5;
-      --muted: #8a8a8e;
-      --dim: #525257;
-      --border: rgba(255, 255, 255, 0.11);
-      --border-soft: rgba(255, 255, 255, 0.07);
-      --active: rgba(255, 255, 255, 0.08);
-      --tag-bg: rgba(255, 255, 255, 0.05);
+      --bg: #1f2024;
+      --panel: #2a2c31;
+      --well: #1a1b1e;
+      --cream: #dfdcd5;
+      --ink: #232326;
+      --fg: #f3f1ec;
+      --text: #c3c3c8;
+      --muted: #a9aab0;
+      --coral: #ee6a50;
+      --teal: #4fae9f;
+      --blue: #6fa8dc;
+      --purple: #b983c9;
+      --green: #86ad6a;
     }
 
     *, *::before, *::after {
       box-sizing: border-box;
-      border-color: var(--border);
     }
 
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        transition-duration: 0.01ms !important;
-      }
+    html {
+      scroll-behavior: smooth;
     }
 
-    html, body {
+    body {
       margin: 0;
-      padding: 0;
+      overflow-x: hidden;
       background: var(--bg);
       color: var(--fg);
       font-family: var(--font-sans);
@@ -66,149 +66,564 @@
       -moz-osx-font-smoothing: grayscale;
     }
 
-    body {
-      min-height: 100vh;
-      position: relative;
-      overflow-x: hidden;
+    a {
+      color: var(--fg);
+      text-decoration-color: rgba(255, 255, 255, 0.3);
+      text-underline-offset: 5px;
+    }
+
+    a:hover {
+      text-decoration-color: currentColor;
+    }
+
+    :focus-visible {
+      outline: 2px solid #ee8a72;
+      outline-offset: 3px;
     }
 
     .hero-stage {
       position: relative;
       overflow: hidden;
+      background:
+        linear-gradient(transparent calc(100% - 300px), var(--bg)),
+        linear-gradient(#23252b 0, #373940 370px, #3a3b41 900px, var(--bg) 1210px);
     }
 
-    .mesh-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      display: block;
-      pointer-events: none;
-      mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-    }
-
-    .hero-vignette {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background: radial-gradient(ellipse 46% 52% at 50% 42%, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 58%, rgba(0, 0, 0, 0) 100%);
-    }
-
-    @media (max-width: 599px) {
-      .hero-vignette {
-        background: radial-gradient(ellipse 78% 20% at 50% 19%, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.45) 58%, rgba(0, 0, 0, 0) 100%);
-      }
-    }
-
-    .hero-content {
+    .top {
       position: relative;
-      z-index: 1;
-      max-width: 1120px;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      max-width: 1240px;
       margin: 0 auto;
-      padding: 0 24px 72px;
+      padding: 20px 32px;
+    }
+
+    .top .logo {
+      display: flex;
+    }
+
+    .logo-svg {
+      display: block;
+      width: auto;
+      height: 22px;
+    }
+
+    .top nav {
+      display: flex;
+      gap: 28px;
+    }
+
+    .top nav a {
+      color: #d0d0d4;
+      font-size: 14.5px;
+      font-weight: 500;
+      text-decoration: none;
+    }
+
+    .top nav a:hover {
+      color: var(--fg);
     }
 
     .hero {
       position: relative;
-      z-index: 10;
+      z-index: 2;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 34px 24px 0;
       text-align: center;
-      padding: clamp(72px, 11vh, 128px) 0 64px;
-    }
-
-    .logo-wrap {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      margin-bottom: 24px;
-      color: rgba(245, 245, 245, 0.9);
-    }
-
-    .logo-svg {
-      height: 14px;
-      width: auto;
-      display: block;
     }
 
     h1 {
-      margin: 0 auto 18px;
       max-width: 22ch;
+      margin: 0 auto 14px;
       font-size: clamp(40px, 6.2vw, 68px);
+      font-weight: 650;
       line-height: 1.04;
       letter-spacing: -0.04em;
-      font-weight: 650;
-      color: var(--fg);
     }
 
     .sub {
-      margin: 0 auto 28px;
-      max-width: 52ch;
-      font-size: 16px;
-      line-height: 1.6;
-      color: #ababaf;
+      max-width: 590px;
+      margin: 0 auto 24px;
+      color: #c6c6c9;
+      font-size: 18px;
+      line-height: 1.55;
       text-wrap: balance;
     }
 
-    .reading, footer {
-      max-width: 1020px;
+    .cta-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .cta-cli {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      height: 56px;
+      padding: 7px;
+      border-radius: 28px;
+      background: var(--cream);
+      color: var(--ink);
+      box-shadow: 0 2px 0 #b9b6ae, 0 18px 40px rgba(0, 0, 0, 0.35);
+      font-family: var(--font-mono);
+      font-size: 13px;
+    }
+
+    .cta-kind-wrap {
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .cta-kind-btn,
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 42px;
+      border: 0;
+      border-radius: 21px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+    }
+
+    .cta-kind-btn {
+      padding: 0 13px 0 16px;
+      background: #cbc8c0;
+      color: var(--ink);
+      font-weight: 550;
+    }
+
+    .cta-kind-btn:hover {
+      background: #c0bdb5;
+    }
+
+    .cta-kind-btn svg {
+      width: 12px;
+      height: 12px;
+      color: #5c5c60;
+      transition: transform 0.14s ease;
+    }
+
+    .cta-kind-btn[aria-expanded="true"] svg {
+      transform: rotate(180deg);
+    }
+
+    .cta-kind-menu {
+      position: absolute;
+      top: calc(100% + 12px);
+      left: 0;
+      width: 236px;
+      padding: 5px;
+      border-radius: 14px;
+      background: #26272c;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 18px 48px rgba(0, 0, 0, 0.5);
+    }
+
+    .cta-kind-menu[hidden] {
+      display: none;
+    }
+
+    .cta-kind-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--fg);
+      font-family: var(--font-sans);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .cta-kind-opt:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .cta-kind-opt-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .cta-kind-opt-name {
+      font-size: 13px;
+      font-weight: 550;
+    }
+
+    .cta-kind-opt-desc {
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+
+    .cta-kind-check {
+      flex-shrink: 0;
+      width: 14px;
+      height: 14px;
+      opacity: 0;
+    }
+
+    .cta-kind-opt[aria-checked="true"] .cta-kind-check {
+      opacity: 1;
+    }
+
+    .cta-cli-body {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      padding: 0 14px 0 12px;
+    }
+
+    .cta-cli-prompt {
+      color: #6f6e6a;
+      user-select: none;
+    }
+
+    .cta-cli code {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      font-family: inherit;
+      letter-spacing: -0.01em;
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 0 18px;
+      background: #26272c;
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .copy-btn:hover {
+      background: #34363c;
+    }
+
+    .copy-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .cta-note,
+    .runs-on {
+      margin: 12px 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .runs-on {
+      display: none;
+    }
+
+    .film-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 550;
+      line-height: 20px;
+      text-decoration: none;
+    }
+
+    .film-link svg {
+      width: 14px;
+      height: 14px;
+      color: var(--coral);
+    }
+
+    .village {
+      position: relative;
+      margin: -34px 0 -31.4vw;
+      pointer-events: none;
+      -webkit-mask-image: linear-gradient(transparent 0, #000 7%, #000 72%, transparent 99%);
+      mask-image: linear-gradient(transparent 0, #000 7%, #000 72%, transparent 99%);
+    }
+
+    .village img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .village video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    .shot {
+      position: relative;
+      z-index: 1;
       width: calc(100% - 48px);
+      max-width: 1072px;
+      margin: -6px auto 0;
+      padding-bottom: 24px;
+    }
+
+    .shot div {
+      overflow: hidden;
+      border-radius: 14px 14px 0 0;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 -10px 70px rgba(0, 0, 0, 0.45);
+      -webkit-mask-image: linear-gradient(#000 82%, transparent);
+      mask-image: linear-gradient(#000 82%, transparent);
+    }
+
+    .shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .ways,
+    .reading,
+    footer {
+      width: calc(100% - 48px);
+      max-width: 1072px;
       margin: 0 auto;
     }
 
-    .reading section, footer {
-      display: grid;
-      grid-template-columns: 1fr 1.85fr;
-      gap: 24px 7%;
-      padding: clamp(44px, 6vw, 76px) 0;
-    }
-
-    .reading section + section, footer {
-      border-top: 1px solid var(--border);
-    }
-
-    .reading h2, .reading h3, .reading p {
-      margin: 0;
+    h2,
+    h3,
+    p {
       text-wrap: pretty;
     }
 
-    .reading h2 {
-      font-size: clamp(26px, 2.7vw, 34px);
+    .ways {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+      padding: 40px 0 24px;
+    }
+
+    .way {
+      display: flex;
+      flex-direction: column;
+      padding: 30px 30px 26px;
+      border-radius: 20px;
+      background: var(--panel);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    }
+
+    .way h2 {
+      margin: 0 0 12px;
+      font-size: 25px;
+      font-weight: 600;
       line-height: 1.15;
       letter-spacing: -0.035em;
+    }
+
+    .way p {
+      margin: 0;
+      color: var(--text);
+      font-size: 16.5px;
+      line-height: 1.6;
+    }
+
+    .way .shell {
+      flex: 1;
+      margin: 22px 0 16px;
+      padding: 18px 20px;
+      overflow: auto;
+      border-radius: 12px;
+      background: var(--well);
+      font: 12.5px/1.75 var(--font-mono);
+    }
+
+    .way .shell b {
+      color: #ee8a72;
+      font-weight: 400;
+    }
+
+    .way .shell i {
+      color: #96969e;
+      font-style: normal;
+    }
+
+    .way .more {
+      font-size: 15px;
+    }
+
+    .reading section {
+      padding-top: clamp(56px, 7.5vw, 104px);
+    }
+
+    .lead {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+      gap: 28px 60px;
+      align-items: center;
+    }
+
+    .lead.flip,
+    .lead.tall {
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    }
+
+    .lead.flip > div,
+    .lead.tall > div {
+      order: 2;
+    }
+
+    .lead.tall {
+      align-items: start;
+    }
+
+    .reading h2 {
+      margin: 0 0 20px;
+      font-size: clamp(29px, 3.2vw, 40px);
       font-weight: 600;
+      line-height: 1.15;
+      letter-spacing: -0.035em;
       text-wrap: balance;
     }
 
-    .reading h3 {
-      font-size: 19px;
-      font-weight: 550;
-      letter-spacing: -0.015em;
-      margin-bottom: 6px;
-    }
-
     .reading p {
-      font-size: clamp(16px, 1.5vw, 18px);
+      margin: 0;
+      color: var(--text);
+      font-size: 17px;
       line-height: 1.65;
-      color: #b6b6bb;
     }
 
     .reading p + p {
       margin-top: 16px;
     }
 
-    .reading p + h3 {
-      margin-top: 32px;
+    .still {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 16 / 10;
+      border-radius: 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+      object-fit: cover;
     }
 
-    .reading a {
-      color: var(--fg);
-      text-underline-offset: 5px;
+    .lead.tall .still {
+      position: sticky;
+      top: 32px;
+    }
+
+    .points {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 36px 44px;
+      margin-top: 48px;
+    }
+
+    .point::before {
+      display: block;
+      width: 17px;
+      height: 17px;
+      margin-bottom: 16px;
+      border-radius: 5px;
+      background: var(--tile);
+      box-shadow: inset 0 2px 1px rgba(255, 255, 255, 0.25), inset 0 -2px 2px rgba(0, 0, 0, 0.18);
+      content: "";
+    }
+
+    .point h3 {
+      margin: 0 0 8px;
+      font-size: 18px;
+      font-weight: 550;
+      letter-spacing: -0.015em;
+    }
+
+    .reading .point p {
+      font-size: 16px;
+      line-height: 1.6;
+    }
+
+    .reading .point p + p {
+      margin-top: 12px;
+    }
+
+    .tall h2 {
+      margin-bottom: 30px;
+    }
+
+    .tall .points {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 30px;
+      margin-top: 0;
+    }
+
+    .tall .point {
+      position: relative;
+      padding-left: 35px;
+    }
+
+    .tall .point::before {
+      position: absolute;
+      top: 4px;
+      left: 0;
+      margin: 0;
+    }
+
+    .reading .join {
+      margin-top: clamp(64px, 8vw, 112px);
+      padding: clamp(40px, 5vw, 64px) 24px;
+      border-radius: 24px;
+      background: var(--panel);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      text-align: center;
+    }
+
+    .reading .join p {
+      max-width: 62ch;
+      margin-inline: auto;
+    }
+
+    .reading .join .go {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 14px 28px;
+      margin-top: 30px;
+      font-size: 15.5px;
+    }
+
+    .go .big {
+      display: inline-flex;
+      align-items: center;
+      height: 52px;
+      padding: 0 26px;
+      border-radius: 26px;
+      background: var(--cream);
+      color: var(--ink);
+      box-shadow: 0 2px 0 #b9b6ae;
+      font-weight: 550;
+      text-decoration: none;
+    }
+
+    .go .big:hover {
+      background: #ebe8e1;
     }
 
     footer {
-      padding: 32px 0 48px;
-      font-size: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 14px 24px;
+      margin-top: 40px;
+      padding: 28px 0 44px;
       color: var(--muted);
+      font-size: 14px;
     }
 
     footer nav {
@@ -226,393 +641,295 @@
       color: var(--fg);
     }
 
-    .cta-stack {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-
-    .cta-cli {
-      position: relative;
-      max-width: 100%;
-      display: inline-flex;
-      align-items: center;
-      height: 46px;
-      padding: 5px;
-      border-radius: 11px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(15, 15, 17, 0.92);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 40px rgba(255, 255, 255, 0.04);
-      font-family: var(--font-mono);
-      font-size: 13px;
+    .player {
+      width: min(1200px, calc(100vw - 48px), calc((100dvh - 120px) * 16 / 9));
+      max-width: none;
+      max-height: none;
+      margin: auto;
+      padding: 0;
+      overflow: visible;
+      border: 0;
+      background: none;
       color: var(--fg);
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
-    .cta-cli:hover {
-      border-color: rgba(255, 255, 255, 0.24);
+    .player::backdrop {
+      background: rgba(18, 19, 22, 0.88);
+      -webkit-backdrop-filter: blur(6px);
+      backdrop-filter: blur(6px);
     }
 
-    .cta-kind-wrap {
-      position: relative;
-      flex-shrink: 0;
-    }
-
-    .cta-kind-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 34px;
-      padding: 0 10px 0 12px;
-      border-radius: 7px;
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      background: rgba(255, 255, 255, 0.07);
-      color: var(--fg);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      font-weight: 550;
-      letter-spacing: -0.01em;
-      cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease;
-    }
-
-    .cta-kind-btn:hover {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.16);
-    }
-
-    .cta-kind-btn svg {
-      width: 12px;
-      height: 12px;
-      color: var(--muted);
-      transition: transform 0.14s ease;
-    }
-
-    .cta-kind-btn[aria-expanded="true"] svg {
-      transform: rotate(180deg);
-    }
-
-    .cta-kind-menu {
-      position: absolute;
-      top: calc(100% + 10px);
-      left: 0;
-      width: 236px;
-      padding: 5px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      background: #0e0e10;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(0, 0, 0, 0.7);
-      text-align: left;
-      z-index: 20;
-    }
-
-    .cta-kind-menu[hidden] {
-      display: none;
-    }
-
-    .cta-kind-opt {
+    .player video {
+      display: block;
       width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 8px 10px;
+      aspect-ratio: 16 / 9;
+      border-radius: 16px;
+      background: #17181b;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6);
+    }
+
+    .player button {
+      position: absolute;
+      top: -50px;
+      right: 0;
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
       border: 0;
-      border-radius: 7px;
-      background: transparent;
-      color: var(--fg);
-      font-family: var(--font-sans);
-      text-align: left;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.12);
+      color: inherit;
       cursor: pointer;
-      transition: background 0.1s ease;
     }
 
-    .cta-kind-opt:hover {
-      background: var(--active);
+    .player button:hover {
+      background: rgba(255, 255, 255, 0.2);
     }
 
-    .cta-kind-opt-text {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
+    .player svg {
+      width: 16px;
+      height: 16px;
     }
 
-    .cta-kind-opt-name {
-      font-size: 13px;
-      font-weight: 550;
-      letter-spacing: -0.01em;
+    @media (min-width: 721px) and (max-height: 830px) {
+      .top {
+        padding-top: 14px;
+        padding-bottom: 10px;
+      }
+      .hero {
+        padding-top: 14px;
+      }
+      h1 {
+        margin-bottom: 10px;
+        font-size: 56px;
+      }
+      .sub {
+        margin-bottom: 18px;
+        font-size: 16.5px;
+      }
+      .cta-note {
+        display: none;
+      }
+      .film-link {
+        margin-top: 14px;
+      }
+      .village {
+        margin: -44px 0 -32.4vw;
+      }
     }
 
-    .cta-kind-opt-desc {
-      font-size: 11.5px;
-      color: var(--muted);
-    }
-
-    .cta-kind-check {
-      width: 14px;
-      height: 14px;
-      flex-shrink: 0;
-      color: var(--fg);
-      opacity: 0;
-    }
-
-    .cta-kind-opt[aria-checked="true"] .cta-kind-check {
-      opacity: 1;
-    }
-
-    .cta-cli-body {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-      flex: 1;
-      padding: 0 14px 0 12px;
-    }
-
-    .cta-cli-prompt {
-      color: rgba(255, 255, 255, 0.34);
-      user-select: none;
-    }
-
-    .cta-cli code {
-      flex: 1;
-      min-width: 0;
-      font-family: inherit;
-      letter-spacing: -0.01em;
-      color: #f0f0f2;
-      text-align: left;
-      white-space: nowrap;
-      overflow-x: auto;
-    }
-
-    .copy-btn {
-      flex-shrink: 0;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      height: 34px;
-      padding: 0 14px;
-      border-radius: 7px;
-      border: 0;
-      background: #f5f5f5;
-      color: #0a0a0a;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.4);
-      font-family: var(--font-sans);
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      cursor: pointer;
-      transition: background 0.12s ease, transform 0.1s ease;
-    }
-
-    .copy-btn:hover {
-      background: #ffffff;
-    }
-
-    .copy-btn:active {
-      transform: translateY(0.5px);
-    }
-
-    .copy-btn svg {
-      width: 13px;
-      height: 13px;
-      flex-shrink: 0;
-    }
-
-    .cta-note {
-      margin: 10px 0 18px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .cta-links {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: center;
-      gap: 10px 20px;
-    }
-
-    .cta-secondary {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 13px;
-      color: var(--muted);
-      text-decoration: none;
-      transition: color 0.12s ease;
-    }
-
-    .cta-secondary:hover {
-      color: var(--fg);
-    }
-
-    .cta-secondary svg {
-      width: 14px;
-      height: 14px;
-    }
-
-    .meta-line {
-      margin-top: 24px;
-      font-size: 13px;
-      display: flex;
-      gap: 10px 20px;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-
-    .meta-line a {
-      color: var(--muted);
-      text-decoration: none;
-    }
-
-    .meta-line a:hover {
-      color: var(--fg);
-    }
-
-    :focus-visible {
-      outline: 2px solid rgba(255, 255, 255, 0.45);
-      outline-offset: 2px;
+    @media (max-width: 860px) {
+      .ways,
+      .reading,
+      footer {
+        width: calc(100% - 32px);
+      }
+      .ways {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        padding-top: 24px;
+      }
+      .way {
+        padding: 24px 20px 22px;
+      }
+      .way .shell {
+        padding: 14px 16px;
+        font-size: 11.5px;
+        white-space: pre-wrap;
+      }
+      .lead,
+      .lead.flip,
+      .lead.tall {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 26px;
+      }
+      .lead > div,
+      .lead.flip > div,
+      .lead.tall > div {
+        order: -1;
+      }
+      .lead.tall .still {
+        position: static;
+      }
+      .still {
+        border-radius: 16px;
+      }
+      .points {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 26px;
+        margin-top: 30px;
+      }
+      .point {
+        position: relative;
+        padding-left: 33px;
+      }
+      .point::before {
+        position: absolute;
+        top: 4px;
+        left: 0;
+        margin: 0;
+      }
+      .reading .join {
+        padding-inline: 20px;
+      }
+      .reading .join .go {
+        flex-direction: column;
+      }
     }
 
     @media (max-width: 720px) {
-      .reading section, footer {
-        grid-template-columns: 1fr;
+      .top {
+        padding: 16px 20px;
       }
-      .hero-content {
-        padding: 0 16px 48px;
+      .top .logo-svg {
+        height: 19px;
+      }
+      .top .wide,
+      .cta-cli,
+      .cta-note {
+        display: none;
       }
       .hero {
-        padding: 56px 0 40px;
+        padding: 28px 16px 0;
       }
-      .cta-cli {
-        max-width: calc(100vw - 32px);
+      .sub {
+        font-size: 16.5px;
+      }
+      .film-link {
+        gap: 11px;
+        height: 56px;
+        padding: 0 30px;
+        border-radius: 28px;
+        background: var(--cream);
+        color: var(--ink);
+        box-shadow: 0 2px 0 #b9b6ae, 0 18px 40px rgba(0, 0, 0, 0.35);
+        font-size: 17px;
+      }
+      .film-link svg {
+        width: 17px;
+        height: 17px;
+      }
+      .runs-on {
+        display: block;
+        margin: 16px 0 0;
+        font-size: 13.5px;
+      }
+      .village {
+        margin: -92px 0 -52vw;
+      }
+      .shot {
+        width: calc(100% - 32px);
+        margin-top: -14px;
+      }
+      .shot img {
+        width: 190%;
+        margin-left: -45%;
+      }
+      .player {
+        width: min(100vw, calc((100dvh - 110px) * 16 / 9));
+      }
+      .player video {
+        border-radius: 0;
+      }
+      .player button {
+        right: 12px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
       }
     }
   </style>
-  <link rel="stylesheet" href="preview/preview.css">
-  <script defer src="preview/preview.js"></script>
 </head>
 <body>
   <main>
-  <div class="hero-stage" id="heroStage">
-    <canvas class="mesh-canvas" id="meshCanvas" aria-hidden="true"></canvas>
-    <div class="hero-vignette" aria-hidden="true"></div>
+  <div class="hero-stage">
+    <header class="top">
+      <a class="logo" href="/"><svg class="logo-svg" viewBox="82 -1510 4951 1530" fill="currentColor" role="img" aria-label="Open Web Corpus"><path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/></svg></a>
+      <nav aria-label="Main">
+        <a class="wide" href="#how-it-works">How it works</a>
+        <a class="wide" href="#why">Why</a>
+        <a class="wide" href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">Docs</a>
+        <a href="https://github.com/ekkuleivonen/open-web-corpus">GitHub</a>
+      </nav>
+    </header>
 
-    <div class="hero-content">
-      <section class="hero">
-        <div class="logo-wrap">
-          <svg class="logo-svg" viewBox="82 -1510 4951 1530" fill="currentColor" role="img" aria-label="Open Web Corpus">
-            <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
-          </svg>
-        </div>
+    <section class="hero">
+      <h1>The web data&nbsp;browser</h1>
+      <p class="sub">Save the public web pages you care about, then ask questions across all of them. On your own computer, or together with others.</p>
 
-        <h1>The web data&nbsp;browser</h1>
-        <p class="sub">The web was designed to be browsed one page at a time. Open Web Corpus saves public web pages you choose so you can ask questions across all of them and check every answer—starting on your own computer, towards one global network everyone can join.</p>
-
-        <div class="cta-stack">
-          <div class="cta-cli">
-            <div class="cta-kind-wrap" id="installKindWrap">
-              <button type="button" class="cta-kind-btn" id="installKindBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="installKindMenu">
-                <span id="installKindLabel">Desktop</span>
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
-              </button>
-              <div class="cta-kind-menu" id="installKindMenu" role="menu" hidden>
-                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="true" data-label="Desktop" data-url="https://openwebcorpus.org/desktop-install.sh" data-note="macOS &amp; Linux · paste in Terminal · starts in solo mode">
-                  <span class="cta-kind-opt-text">
-                    <span class="cta-kind-opt-name">Desktop</span>
-                    <span class="cta-kind-opt-desc">App for macOS and Linux</span>
-                  </span>
-                  <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
-                </button>
-                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="false" data-label="Headless" data-url="https://openwebcorpus.org/headless-install.sh" data-note="macOS &amp; Linux · paste in Terminal · then run owc network create --solo">
-                  <span class="cta-kind-opt-text">
-                    <span class="cta-kind-opt-name">Headless</span>
-                    <span class="cta-kind-opt-desc">CLI peer for servers and SSH</span>
-                  </span>
-                  <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
-                </button>
-              </div>
-            </div>
-            <div class="cta-cli-body">
-              <span class="cta-cli-prompt" aria-hidden="true">$</span>
-              <code id="installCmd">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
-            </div>
-            <button type="button" class="copy-btn" id="copyInstallBtn">
-              <svg id="copyIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
-              <span id="copyLabel">Copy</span>
+      <div class="cta-stack">
+        <div class="cta-cli">
+          <div class="cta-kind-wrap" id="installKindWrap">
+            <button type="button" class="cta-kind-btn" id="installKindBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="installKindMenu">
+              <span id="installKindLabel">Desktop</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
             </button>
+            <div class="cta-kind-menu" id="installKindMenu" role="menu" hidden>
+              <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="true" data-label="Desktop" data-url="https://openwebcorpus.org/desktop-install.sh" data-note="macOS &amp; Linux · paste in Terminal · starts in solo mode">
+                <span class="cta-kind-opt-text">
+                  <span class="cta-kind-opt-name">Desktop</span>
+                  <span class="cta-kind-opt-desc">App for macOS and Linux</span>
+                </span>
+                <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+              <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="false" data-label="Headless" data-url="https://openwebcorpus.org/headless-install.sh" data-note="macOS &amp; Linux · paste in Terminal · then run owc network create --solo">
+                <span class="cta-kind-opt-text">
+                  <span class="cta-kind-opt-name">Headless</span>
+                  <span class="cta-kind-opt-desc">CLI peer for servers and SSH</span>
+                </span>
+                <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+              </button>
+            </div>
           </div>
-          <p class="cta-note" id="installNote">macOS &amp; Linux · paste in Terminal · starts in solo mode</p>
-
-          <div class="cta-links">
-            <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">
-              <span>Getting started ↗</span>
-            </a>
-            <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
-              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-              <span>View source on GitHub ↗</span>
-            </a>
+          <div class="cta-cli-body">
+            <span class="cta-cli-prompt" aria-hidden="true">$</span>
+            <code id="installCmd">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
           </div>
-          <nav class="meta-line" aria-label="On this page">
-            <a href="#ways">SQL or agents</a>
-            <a href="#why">Why build it?</a>
-            <a href="#sharing">Why share the work?</a>
-            <a href="#how-it-works">How it works</a>
-            <a href="#get-involved">Get involved</a>
-          </nav>
+          <button type="button" class="copy-btn" id="copyInstallBtn">
+            <svg id="copyIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
+            <span id="copyLabel">Copy</span>
+          </button>
         </div>
-      </section>
-
-      <div id="try-owc">
-        <section class="scene" aria-labelledby="question">
-          <h2 id="question">What happened to the Netflix subscription price?</h2>
-          <div class="sides">
-            <div class="ask">
-              <pre class="query" tabindex="0" aria-label="SQL query">SELECT left(j.string_value, 10) AS published,
-       max(regexp_match(d.text,
-         '(?i)standard.*?(?:to|you) \$([\d.]+)'
-       )[1]::double) AS price,
-       min(c.url) AS url
-FROM captures c
-JOIN dom d USING (capture_id)
-JOIN json j USING (capture_id)
-WHERE c.url LIKE '%netflix%'
-  AND d.name IN ('p', 'li')
-  AND j.path LIKE '%datePublished%'
-GROUP BY published
-HAVING price &gt; 0
-ORDER BY published</pre>
-              <div class="status"><span class="busy">Running…</span><span class="done">7 rows · 0.1 s · 78 of 78 captures checked</span></div>
-              <table class="rows">
-                <thead><tr><th>published</th><th>price</th><th>url</th></tr></thead>
-                <tbody></tbody>
-              </table>
-            </div>
-            <div class="answer">
-              <div class="total"><p>It has doubled since 2015.</p><div class="price"><span class="when"></span><span class="amount"></span></div></div>
-              <svg class="plot" role="img" aria-label="Price of the US Standard plan, from $9.99 a month in 2015 to $19.99 in 2026"></svg>
-              <div class="years" aria-hidden="true"></div>
-              <div class="article" aria-live="polite">
-                <div class="where"><a target="_blank" rel="noreferrer"></a><span>Saved 24 Dec 2026</span></div>
-                <h3></h3>
-                <p></p>
-              </div>
-            </div>
-          </div>
-        </section>
+        <p class="cta-note" id="installNote">macOS &amp; Linux · paste in Terminal · starts in solo mode</p>
+        <a class="film-link" id="filmLink" href="https://cdn.elei.io/owc/film-1.mp4">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8v10.4a.6.6 0 0 0 .92.5l8-5.2a.6.6 0 0 0 0-1l-8-5.2a.6.6 0 0 0-.92.5z"/></svg>
+          <span>Watch the film · 4 min</span>
+        </a>
+        <p class="runs-on">Runs on macOS and Linux computers</p>
       </div>
+    </section>
+
+    <div class="village" id="village">
+      <picture>
+        <source media="(max-width: 720px)" srcset="home/hero-phone.jpg" width="780" height="1040">
+        <img src="home/hero-desktop.jpg" width="1920" height="1134" alt="Six small homes around a square, joined by washing lines that carry pieces of web pages">
+      </picture>
+      <video muted loop playsinline preload="none" aria-hidden="true" tabindex="-1">
+        <source media="(max-width: 720px)" src="https://cdn.elei.io/owc/hero-phone-1-av1.mp4" type="video/mp4; codecs=av01.0.05M.08">
+        <source media="(max-width: 720px)" src="https://cdn.elei.io/owc/hero-phone-1.mp4" type="video/mp4">
+        <source src="https://cdn.elei.io/owc/hero-desktop-1-av1.mp4" type="video/mp4; codecs=av01.0.08M.08">
+        <source src="https://cdn.elei.io/owc/hero-desktop-1.mp4" type="video/mp4">
+      </video>
     </div>
+
+    <figure class="shot">
+      <div><img src="home/app.png" width="1859" height="992" alt="The Open Web Corpus app, with a search bar over saved pages"></div>
+    </figure>
   </div>
 
   <section class="ways" id="ways" aria-label="Two ways to ask">
     <div class="way">
       <h2>Write the query yourself</h2>
       <p>The corpus is fully deterministic. No AI reads, sorts or sums up your pages. The same saved pages and the same query give the same rows, every time.</p>
-      <pre class="shell" tabindex="0" aria-label="Running the query in a terminal"><b>$</b> owc sql "SELECT … FROM …"
+      <pre class="shell" tabindex="0" aria-label="Running the query in a terminal"><i># What did Netflix cost over the years?</i>
+<b>$</b> owc sql "SELECT … FROM …"
 2015-10-08  9.99   <i>https://deadline.com/…</i>
 <i>…</i>
 2026-05-10  19.99  <i>https://www.cnbc.com/…</i></pre>
@@ -621,7 +938,7 @@ ORDER BY published</pre>
     <div class="way">
       <h2>Or let your agent write it</h2>
       <p>On the open web, agents read one page at a time too. Here, yours can query every saved page at once, including versions a site has since changed. You can check every query it runs.</p>
-      <pre class="shell" tabindex="0" aria-label="An agent answering from saved articles"><b>&gt;</b> What do our saved news articles say …
+      <pre class="shell" tabindex="0" aria-label="An agent answering from saved articles"><b>&gt;</b> What do our saved articles say about Netflix prices?
 <i>7 SQL queries · 15 saved pages</i>
 The saved articles tell one story: US Netflix
 prices go up every year or two.</pre>
@@ -631,54 +948,89 @@ prices go up every year or two.</pre>
 
   <div class="reading">
     <section id="why">
-      <h2>Why build it?</h2>
-      <div>
-        <p>The web is arguably the largest source of data known to humanity. But it was designed to be browsed one page at a time.</p>
-        <p>Agents, researchers and data teams are more interested in the data, and data often becomes valuable in aggregate. One price on one page doesn’t say much. Ten years of prices, from seven articles, do.</p>
-        <p>That’s what Open Web Corpus is for.</p>
-        <h3>Go back in time</h3>
-        <p>Every time you capture a page, the earlier version stays. You can read what it said before, even after the site has changed it.</p>
-        <h3>Ask many pages at once</h3>
-        <p>Saved pages become tables. One question can cover every page and every version you’ve collected.</p>
-        <h3>Check the evidence</h3>
-        <p>Answers come from saved pages you can open, with the address and time of each one. Query results also say how much of the collection they cover.</p>
-        <p>Open Web Corpus works with saved copies of public pages. It doesn’t log in to sites.</p>
+      <div class="lead">
+        <div>
+          <h2>Why build it?</h2>
+          <p>The web is arguably the largest source of data known to humanity. But it was designed to be browsed one page at a time.</p>
+          <p>Agents, researchers and data teams are more interested in the data, and data often becomes valuable in aggregate. One price on one page doesn’t say much. Ten years of prices, from seven articles, do.</p>
+          <p>That’s what Open Web Corpus is for.</p>
+        </div>
+        <img class="still" src="home/history.jpg" width="1600" height="900" loading="lazy" alt="Three old web pages stored as rows, with the answers someone was looking for picked out in yellow">
+      </div>
+      <div class="points">
+        <div class="point" style="--tile: var(--coral)">
+          <h3>Go back in time</h3>
+          <p>Every time you capture a page, the earlier version stays. You can read what it said before, even after the site has changed it.</p>
+        </div>
+        <div class="point" style="--tile: var(--teal)">
+          <h3>Ask many pages at once</h3>
+          <p>Saved pages become tables. One question can cover every page and every version you’ve collected.</p>
+        </div>
+        <div class="point" style="--tile: var(--blue)">
+          <h3>Check the evidence</h3>
+          <p>Answers come from saved pages you can open, with the address and time of each one. Query results also say how much of the collection they cover.</p>
+          <p>Open Web Corpus works with saved copies of public pages. It doesn’t log in to sites.</p>
+        </div>
       </div>
     </section>
 
     <section id="sharing">
-      <h2>Why share the work?</h2>
-      <div>
-        <p>You can do all of this on one computer. Other people make it better.</p>
-        <h3>Finding what you missed</h3>
-        <p>Pages change or disappear. Someone else may have saved last year’s version before you thought to ask about it.</p>
-        <h3>Sharing the workload</h3>
-        <p>Collecting and querying millions of pages takes more storage and computing power than most of us have to spare. By pooling those resources, we can work with much larger collections.</p>
-        <h3>Keeping the collection independent</h3>
-        <p>With copies spread across members’ computers, we don’t have to rely on any one organisation to keep the collection available.</p>
+      <div class="lead flip">
+        <div>
+          <h2>Why share the work?</h2>
+          <p>You can do all of this on one computer. Other people make it better.</p>
+        </div>
+        <img class="still" src="home/neighbours.jpg" width="1600" height="900" loading="lazy" alt="Someone at a window trading tiles with the neighbours over washing lines">
+      </div>
+      <div class="points">
+        <div class="point" style="--tile: var(--purple)">
+          <h3>Finding what you missed</h3>
+          <p>Pages change or disappear. Someone else may have saved last year’s version before you thought to ask about it.</p>
+        </div>
+        <div class="point" style="--tile: var(--green)">
+          <h3>Sharing the workload</h3>
+          <p>Collecting and querying millions of pages takes more storage and computing power than most of us have to spare. By pooling those resources, we can work with much larger collections.</p>
+        </div>
+        <div class="point" style="--tile: var(--coral)">
+          <h3>Keeping the collection independent</h3>
+          <p>With copies spread across members’ computers, we don’t have to rely on any one organisation to keep the collection available.</p>
+        </div>
       </div>
     </section>
 
     <section id="how-it-works">
-      <h2>How it works</h2>
-      <div>
-        <h3>Collecting pages</h3>
-        <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps the page and the time it was captured, and turns it into tables. Ask again later and you can compare the two versions.</p>
-        <h3>Asking questions</h3>
-        <p>Browse saved pages, write SQL, or connect an AI agent already installed on your computer. An agent can also suggest pages to collect. In the app, it asks before starting a crawl.</p>
-        <h3>Working with others</h3>
-        <p>The goal is one global network everyone can join. Today, you start in solo mode on your own computer to try it straight away, then create a network or accept an invitation from people you trust. Each computer runs a peer, which is one running copy of Open Web Corpus, and you choose how much CPU, memory and storage it contributes.</p>
-        <p>Even small contributions are useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
+      <div class="lead tall">
+        <div>
+          <h2>How it works</h2>
+          <div class="points">
+            <div class="point" style="--tile: var(--teal)">
+              <h3>Collecting pages</h3>
+              <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps the page and the time it was captured, and turns it into tables. Ask again later and you can compare the two versions.</p>
+            </div>
+            <div class="point" style="--tile: var(--blue)">
+              <h3>Asking questions</h3>
+              <p>Browse saved pages, write SQL, or connect an AI agent already installed on your computer. An agent can also suggest pages to collect. In the app, it asks before starting a crawl.</p>
+            </div>
+            <div class="point" style="--tile: var(--purple)">
+              <h3>Working with others</h3>
+              <p>The goal is one global network everyone can join. Today, you start in solo mode on your own computer to try it straight away, then create a network or accept an invitation from people you trust. Each computer runs a peer, which is one running copy of Open Web Corpus, and you choose how much CPU, memory and storage it contributes.</p>
+              <p>Even small contributions are useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
+            </div>
+          </div>
+        </div>
+        <img class="still" src="home/rows.jpg" width="1600" height="900" loading="lazy" alt="A web page coming apart into the rows of a table">
       </div>
     </section>
 
-    <section id="get-involved">
+    <section id="get-involved" class="join">
       <h2>Getting involved</h2>
-      <div>
-        <p id="status">You can already collect and question web pages on your own computer, invite other people, keep copies together and query what the network holds. It’s still early, and the software needs more testing before you rely on it for important work.</p>
-        <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
-        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion ↗</a> · <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/CONTRIBUTING.md">Contribute to OWC ↗</a> · <a href="https://github.com/ekkuleivonen/open-web-corpus/issues">Open issues ↗</a></p>
-      </div>
+      <p id="status">You can already collect and question web pages on your own computer, invite other people, keep copies together and query what the network holds. It’s still early, and the software needs more testing before you rely on it for important work.</p>
+      <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
+      <p class="go">
+        <a class="big" href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion ↗</a>
+        <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/CONTRIBUTING.md">Contribute to OWC ↗</a>
+        <a href="https://github.com/ekkuleivonen/open-web-corpus/issues">Open issues ↗</a>
+      </p>
     </section>
   </div>
   </main>
@@ -693,648 +1045,61 @@ prices go up every year or two.</pre>
     </nav>
   </footer>
 
+  <dialog class="player" id="player" aria-label="The Open Web Corpus film">
+    <video controls playsinline preload="none" poster="home/film.jpg">
+      <source src="https://cdn.elei.io/owc/film-1-av1.mp4" type='video/mp4; codecs="av01.0.08M.10, mp4a.40.2"'>
+      <source src="https://cdn.elei.io/owc/film-1.mp4" type="video/mp4">
+      <track kind="captions" srclang="en" label="English" src="home/film.vtt">
+    </video>
+    <button type="button" aria-label="Close the film">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
+    </button>
+  </dialog>
+
   <script>
     (function () {
-      const stage = document.getElementById("heroStage");
-      const canvas = document.getElementById("meshCanvas");
-      const ctx = canvas.getContext("2d");
+      const village = document.getElementById("village");
+      const loop = village.querySelector("video");
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const narrow = window.matchMedia("(max-width: 720px)");
+      const player = document.getElementById("player");
+      const film = player.querySelector("video");
+      let onScreen = false;
 
-      const peerSeeds = [
-        [0.05, 0.08, true],
-        [0.14, 0.14, false],
-        [0.08, 0.24, true],
-        [0.19, 0.27, true],
-        [0.04, 0.38, false],
-        [0.15, 0.41, true],
-        [0.23, 0.10, true],
-        [0.24, 0.32, false],
-        [0.09, 0.53, true],
-        [0.21, 0.51, false],
-        [0.35, 0.07, false],
-        [0.49, 0.03, true],
-        [0.65, 0.045, false],
-        [0.74, 0.11, true],
-        [0.85, 0.065, true],
-        [0.95, 0.16, false],
-        [0.73, 0.30, false],
-        [0.82, 0.24, true],
-        [0.93, 0.31, true],
-        [0.78, 0.39, true],
-        [0.91, 0.46, false],
-        [0.86, 0.56, true],
-        [0.96, 0.58, false]
-      ];
-      const narrowSkip = [3, 7, 9, 16, 17, 22];
-      const narrowPlace = { 8: [0.19, 390], 11: [0.56, 60], 15: [0.97, 282], 18: [0.88, 380], 21: [0.82, 448] };
-
-      let width = 0;
-      let height = 0;
-      let narrow = false;
-      let drawOrder = [];
-      const cam = { x: 0, y: 0 };
-      let peers = [];
-      let edges = [];
-      let adj = [];
-      let edgeIndex = {};
-      let edgeHeat = [];
-      let packets = [];
-      let rings = [];
-      let time = 0;
-      let lastFrame = 0;
-      let builtWidth = -1;
-      let rafId = 0;
-      let visible = true;
-      let crawlTimers = [0.9, 2.3];
-      let queryTimer = 1.8;
-      let queryRunning = false;
-      let lastAsker = -1;
-      const mouse = { x: -9999, y: -9999 };
-      const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-      function rand(a, b) {
-        return a + Math.random() * (b - a);
-      }
-
-      function shuffled(list) {
-        const out = list.slice();
-        for (let i = out.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          const t = out[i];
-          out[i] = out[j];
-          out[j] = t;
-        }
-        return out;
-      }
-
-      function smoothstep(a, b, x) {
-        const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-        return t * t * (3 - 2 * t);
-      }
-
-      function approach(current, target, rate, dt) {
-        return current + (target - current) * (1 - Math.exp(-rate * dt));
-      }
-
-      function pairKey(i, j) {
-        return i < j ? i + ":" + j : j + ":" + i;
-      }
-
-      function buildMesh() {
-        if (peers.length === 0) {
-          peers = peerSeeds.map(function (s, idx) {
-            return {
-              x: 0,
-              y: 0,
-              bx: 0,
-              by: 0,
-              seed: idx,
-              reliable: s[2],
-              jx: rand(-0.02, 0.02),
-              jy: idx === 13 || idx === 14 ? rand(-0.008, 0.008) : rand(-0.02, 0.02),
-              enterJitter: rand(-0.15, 0.15),
-              tint: rand(0.8, 1.15),
-              z: rand(0, 1),
-              depth: 1,
-              far: 1,
-              breath: rand(0, 6.28),
-              breathRate: 6.28 / rand(7, 12),
-              amp: rand(0.8, 1.4),
-              wx: rand(0, 6.28),
-              wr: 6.28 / rand(40, 60),
-              tasks: 0,
-              idleSince: rand(-4, 0),
-              fx: rand(0.09, 0.16),
-              fy: rand(0.08, 0.14),
-              px: rand(0, 6.28),
-              py: rand(0, 6.28),
-              sleepRate: 6.28 / rand(42, 78),
-              sleepPhase: rand(0, 6.28),
-              asleep: false,
-              awake: 1,
-              act: 0,
-              shown: 0,
-              holdUntil: 0,
-              hold: 0,
-              hov: 0,
-              on: true
-            };
-          });
-        }
-        const fieldH = Math.min(height, 1260);
-        peers.forEach(function (p) {
-          p.on = !(narrow && narrowSkip.indexOf(p.seed) !== -1);
-          const place = narrow && narrowPlace[p.seed];
-          p.bx = place ? place[0] * width : (peerSeeds[p.seed][0] + p.jx) * width;
-          p.by = place ? place[1] : Math.max(26, (peerSeeds[p.seed][1] + p.jy) * fieldH);
-          p.enter = 0.25 + (0.5 - Math.abs(p.bx / width - 0.5)) * 1.8 + p.enterJitter;
-          p.x = p.bx;
-          p.y = p.by;
-        });
-
-        const live = [];
-        peers.forEach(function (p, i) { if (p.on) live.push(i); });
-        edges = [];
-        edgeIndex = {};
-        adj = peers.map(function () { return []; });
-        function dist(i, j) {
-          return Math.hypot(peers[i].bx - peers[j].bx, peers[i].by - peers[j].by);
-        }
-        function grazes(i, j) {
-          const ax = peers[i].bx, ay = peers[i].by;
-          const dx = peers[j].bx - ax, dy = peers[j].by - ay;
-          const len2 = dx * dx + dy * dy || 1;
-          return live.some(function (m) {
-            if (m === i || m === j) return false;
-            const t = ((peers[m].bx - ax) * dx + (peers[m].by - ay) * dy) / len2;
-            if (t <= 0.05 || t >= 0.95) return false;
-            return Math.hypot(ax + dx * t - peers[m].bx, ay + dy * t - peers[m].by) < 20;
-          });
-        }
-        function link(i, j) {
-          const k = pairKey(i, j);
-          if (k in edgeIndex) return;
-          edgeIndex[k] = edges.length;
-          adj[i].push(j);
-          adj[j].push(i);
-          edges.push([i, j]);
-        }
-        const maxDist = Math.max(Math.min(width, 1380) * 0.21, 150);
-        const near = {};
-        const cand = {};
-        function nbrs(i) {
-          return live.filter(function (j) { return cand[pairKey(i, j)]; });
-        }
-        live.forEach(function (i) {
-          near[i] = live
-            .filter(function (j) { return j !== i && !grazes(i, j); })
-            .sort(function (a, b) { return dist(i, a) - dist(i, b); });
-          const degree = narrowPlace[peers[i].seed] || (!narrow && peers[i].reliable) ? 3 : 2;
-          near[i]
-            .filter(function (j) { return dist(i, j) < maxDist; })
-            .slice(0, degree)
-            .forEach(function (j) { cand[pairKey(i, j)] = [i, j]; });
-        });
-        live.forEach(function (i) {
-          for (let k = 0; nbrs(i).length < 2 && k < near[i].length; k++) {
-            cand[pairKey(i, near[i][k])] = [i, near[i][k]];
-          }
-        });
-        Object.keys(cand)
-          .sort(function (x, y) { return dist(cand[y][0], cand[y][1]) - dist(cand[x][0], cand[x][1]); })
-          .forEach(function (key) {
-            const i = cand[key][0];
-            const j = cand[key][1];
-            if (nbrs(i).length <= 2 || nbrs(j).length <= 2) return;
-            const direct = dist(i, j);
-            const bypass = nbrs(i).some(function (m) {
-              return m !== j && cand[pairKey(m, j)] && dist(i, m) + dist(m, j) <= direct * 1.15;
-            });
-            if (bypass) delete cand[key];
-          });
-        function crosses(e, f) {
-          if (e[0] === f[0] || e[0] === f[1] || e[1] === f[0] || e[1] === f[1]) return false;
-          function side(p, q, r) {
-            return (peers[q].bx - peers[p].bx) * (peers[r].by - peers[p].by) - (peers[q].by - peers[p].by) * (peers[r].bx - peers[p].bx);
-          }
-          return side(e[0], e[1], f[0]) * side(e[0], e[1], f[1]) < 0 && side(f[0], f[1], e[0]) * side(f[0], f[1], e[1]) < 0;
-        }
-        Object.keys(cand)
-          .sort(function (x, y) { return dist(cand[y][0], cand[y][1]) - dist(cand[x][0], cand[x][1]); })
-          .forEach(function (key) {
-            const e = cand[key];
-            if (nbrs(e[0]).length <= 2 || nbrs(e[1]).length <= 2) return;
-            const crossed = Object.keys(cand).some(function (other) {
-              return other !== key && crosses(e, cand[other]);
-            });
-            if (crossed) delete cand[key];
-          });
-        Object.keys(cand).forEach(function (key) { link(cand[key][0], cand[key][1]); });
-        const group = {};
-        live.forEach(function (i) { group[i] = i; });
-        function find(i) {
-          while (group[i] !== i) i = group[i] = group[group[i]];
-          return i;
-        }
-        edges.forEach(function (e) { group[find(e[0])] = find(e[1]); });
-        for (;;) {
-          let best = null;
-          for (let a = 0; a < live.length; a++) {
-            for (let b = a + 1; b < live.length; b++) {
-              const i = live[a];
-              const j = live[b];
-              if (find(i) === find(j)) continue;
-              const d = dist(i, j);
-              if (!best || d < best[2]) best = [i, j, d];
-            }
-          }
-          if (!best) break;
-          link(best[0], best[1]);
-          group[find(best[0])] = find(best[1]);
-        }
-        edgeHeat = edges.map(function () { return 0; });
-        packets = [];
-        peers.forEach(function (p) {
-          p.tasks = 0;
-          p.asking = false;
-        });
-        queryRunning = false;
-        drawOrder = live.slice().sort(function (i, j) { return peers[j].z - peers[i].z; });
-      }
-
-      function available(i) {
-        const p = peers[i];
-        return p.on && !p.asleep && p.awake > 0.98;
-      }
-
-      function engage(list) {
-        list.forEach(function (i) {
-          peers[i].tasks += 1;
-          peers[i].idleSince = time;
-        });
-        return function () {
-          list.forEach(function (i) {
-            peers[i].tasks = Math.max(0, peers[i].tasks - 1);
-            peers[i].idleSince = time;
-          });
-        };
-      }
-
-      function pickIdle(candidates) {
-        if (candidates.length === 0) return -1;
-        const idle = candidates
-          .map(function (i) { return [i, time - peers[i].idleSince]; })
-          .sort(function (a, b) { return b[1] - a[1]; })
-          .slice(0, Math.max(1, Math.ceil(candidates.length / 2)));
-        return idle[Math.floor(Math.random() * idle.length)][0];
-      }
-
-      function send(from, to, kind, delay, weight, onArrive) {
-        const d = Math.hypot(peers[from].bx - peers[to].bx, peers[from].by - peers[to].by);
-        packets.push({
-          from: from,
-          to: to,
-          kind: kind,
-          weight: weight,
-          edge: edgeIndex[pairKey(from, to)],
-          t: 0,
-          wait: delay,
-          dur: (narrow ? Math.max(0.18, Math.min(1.5, d / 200)) : Math.max(0.45, Math.min(1.5, d / 300))) * rand(0.8, 1.25) * (kind === "result" ? 1.08 : 1),
-          ease: rand(0.42, 0.58),
-          onArrive: onArrive
-        });
-      }
-
-      function hold(i, seconds) {
-        peers[i].holdUntil = Math.max(peers[i].holdUntil, time + seconds);
-      }
-
-      function spawnCrawl() {
-        const keep = rand(3.5, 6);
-        const candidates = [];
-        for (let i = 0; i < peers.length; i++) {
-          if (available(i) && peers[i].tasks === 0) candidates.push(i);
-        }
-        const src = pickIdle(candidates);
-        if (src < 0) return;
-        const holders = shuffled(adj[src].filter(available)).slice(0, 2);
-        if (holders.length === 0) return;
-        const build = rand(0.35, 0.5);
-        const release = engage([src].concat(holders));
-        let pending = holders.length;
-        peers[src].build = build;
-        peers[src].buildStart = time;
-        holders.forEach(function (dst, k) {
-          send(src, dst, "copy", build + k * rand(0, 0.06), 1, function () {
-            hold(dst, keep);
-            pending -= 1;
-            if (pending === 0) release();
-          });
-        });
-        peers[src].holdAt = time + build;
-        peers[src].keep = keep;
-      }
-
-      function spawnDistributedQuery() {
-        if (peers.length === 0) return;
-        const pool = [];
-        for (let i = 0; i < peers.length; i++) {
-          if (available(i) && i !== lastAsker && adj[i].filter(available).length >= 2) pool.push(i);
-        }
-        const flank = pool.filter(function (i) { return peers[i].bx < width * 0.2 || peers[i].bx > width * 0.8; });
-        const asker = pickIdle(lastAsker === -1 && flank.length > 0 ? flank : pool);
-        if (asker < 0) return;
-        queryRunning = true;
-        lastAsker = asker;
-
-        const seen = new Set([asker]);
-        const root = { peer: asker, parent: null, children: [], waiting: 0, weight: 1 };
-        const deep = Math.random() < (narrow ? 0.2 : 0.4);
-        function grow(node, count, depth) {
-          if (depth === 0) return;
-          shuffled(adj[node.peer].filter(function (n) { return available(n) && !seen.has(n); }))
-            .sort(function (a, b) { return (peers[b].holdUntil > time) - (peers[a].holdUntil > time); })
-            .slice(0, count)
-            .forEach(function (n) {
-              seen.add(n);
-              node.children.push({ peer: n, parent: node, children: [], waiting: 0, weight: 1 });
-            });
-          node.children.forEach(function (child) {
-            grow(child, depth === 3 ? 2 : 1 + Math.round(Math.random()), depth - 1);
-          });
-        }
-        grow(root, 2 + Math.round(Math.random()), deep ? 3 : 2);
-        if (seen.size < 4) {
-          queryRunning = false;
-          queryTimer = 0.4;
-          return;
-        }
-        const release = engage(Array.from(seen));
-
-        function reply(node, pause) {
-          send(node.peer, node.parent.peer, "result", pause, node.weight, function () {
-            node.parent.weight += node.weight;
-            node.parent.waiting -= 1;
-            peers[node.parent.peer].act = Math.max(peers[node.parent.peer].act, 0.8);
-            if (node.parent.waiting === 0) finish(node.parent);
-          });
-        }
-
-        function finish(node) {
-          if (node.parent) {
-            reply(node, rand(0.28, 0.42));
-          } else {
-            peers[node.peer].act = 1;
-            peers[node.peer].asking = false;
-            rings.push({ peer: node.peer, t: 0, dur: narrow ? 1.2 : 1.6 });
-            release();
-            queryRunning = false;
-            queryTimer = Math.random() < 0.17 ? rand(3, 4) : rand(0.4, 1.0);
-          }
-        }
-
-        function ask(node) {
-          node.waiting = node.children.length;
-          if (node.waiting === 0) {
-            peers[node.peer].act = Math.max(peers[node.peer].act, 0.65);
-            reply(node, rand(0.2, 0.6) + (Math.random() < 0.1 ? 1 : 0));
-            return;
-          }
-          node.children.forEach(function (child, k) {
-            send(node.peer, child.peer, "ask", rand(0.08, 0.16) + k * rand(0.06, 0.14), 1, function () {
-              peers[child.peer].act = Math.max(peers[child.peer].act, 0.6);
-              ask(child);
-            });
-          });
-        }
-
-        peers[asker].act = 1;
-        peers[asker].asking = true;
-        ask(root);
-      }
-
-      function step(dt) {
-        time += dt;
-
-        let hovered = -1;
-        let bestDist = 48;
-        const drift = narrow ? 0.45 : 1;
-        const pointing = mouse.x > -9000;
-        const sway = 0.25 * Math.sin(time * 0.05);
-        cam.x = approach(cam.x, pointing ? (mouse.x / width - 0.5) * 2 : sway, 2.5, dt);
-        cam.y = approach(cam.y, pointing ? (mouse.y / Math.min(height, 900) - 0.5) * 2 : sway * 0.4, 2.5, dt);
-        for (let i = 0; i < peers.length; i++) {
-          const p = peers[i];
-          const near = 1 - p.z;
-          const sleepy = !p.reliable && Math.sin(time * p.sleepRate + p.sleepPhase) > 0.55;
-          p.asleep = sleepy && p.tasks === 0;
-          p.awake = approach(p.awake, p.asleep ? 0 : 1, 1.6, dt);
-          const amp = p.amp * drift * (0.6 + 0.4 * near);
-          const wx = Math.sin(time * p.wr + p.wx) * 3.5 * drift;
-          const wy = Math.cos(time * p.wr * 0.8 + p.wx) * 2.8 * drift;
-          p.x = p.bx + wx - cam.x * (1 + 5 * near) * drift + (Math.sin(time * p.fx * 4.4 + p.px) * 2.2 + Math.sin(time * p.fy * 1.9 + p.py) * 1.1) * amp;
-          p.y = p.by + wy - cam.y * (1 + 3 * near) * drift + (Math.cos(time * p.fy * 4.4 + p.py) * 2.2 + Math.cos(time * p.fx * 1.6 + p.px) * 1.1) * amp;
-          if (p.holdAt && time >= p.holdAt) {
-            hold(i, p.keep);
-            p.holdAt = 0;
-          }
-          if (p.build && time - p.buildStart < p.build) {
-            p.act = Math.max(p.act, 0.85 * smoothstep(0, p.build, time - p.buildStart));
-          }
-          p.shown = approach(p.shown, p.act, p.act > p.shown ? 22 : 5, dt);
-          p.act = Math.max(p.asking ? 0.4 : 0, p.act - dt * 1.0);
-          p.hold = approach(p.hold, time < p.holdUntil ? 1 : 0, time < p.holdUntil ? 6 : 1, dt);
-          if (p.on) {
-            const d = Math.hypot(p.x - mouse.x, p.y - mouse.y);
-            if (d < bestDist) {
-              bestDist = d;
-              hovered = i;
-            }
-          }
-        }
-        for (let i = 0; i < peers.length; i++) {
-          peers[i].hov = approach(peers[i].hov, hovered === i ? 1 : 0, 9, dt);
-        }
-
-        for (let k = 0; k < crawlTimers.length; k++) {
-          crawlTimers[k] -= dt;
-          if (crawlTimers[k] <= 0) {
-            spawnCrawl();
-            const roll = Math.random();
-            crawlTimers[k] = roll < 0.15 ? rand(0.5, 0.8) : roll < 0.3 ? rand(6, 8) : rand(2.6, 4.4);
-          }
-        }
-        if (!queryRunning) {
-          queryTimer -= dt;
-          if (queryTimer <= 0) spawnDistributedQuery();
-          if (!queryRunning && queryTimer <= 0) queryTimer = 0.5;
-        }
-
-        for (let i = 0; i < edgeHeat.length; i++) edgeHeat[i] = 0;
-        const next = [];
-        for (let i = 0; i < packets.length; i++) {
-          const pk = packets[i];
-          if (pk.wait > 0) {
-            pk.wait -= dt;
-            next.push(pk);
-            continue;
-          }
-          pk.t += dt / pk.dur;
-          if (pk.t >= 1) {
-            if (pk.onArrive) pk.onArrive();
-          } else {
-            if (pk.edge !== undefined) {
-              edgeHeat[pk.edge] = Math.max(edgeHeat[pk.edge], Math.sin(Math.PI * pk.t));
-            }
-            next.push(pk);
-          }
-        }
-        packets = next;
-
-        rings = rings.filter(function (r) {
-          r.t += dt / r.dur;
-          return r.t < 1;
-        });
-      }
-
-      function packetLook(pk) {
-        if (pk.kind === "copy") return { alpha: 0.58, size: 3.2, trail: 8, square: true };
-        if (pk.kind === "ask") return { alpha: 0.36, size: 1.2, trail: 8, square: false };
-        const w = Math.min(1, (pk.weight - 1) / 4);
-        return { alpha: 0.62 + w * 0.1, size: 1.4 + w * 0.6, trail: 16, square: false };
-      }
-
-      function draw() {
-        ctx.clearRect(0, 0, width, height);
-        for (let i = 0; i < peers.length; i++) {
-          peers[i].seen = smoothstep(0, 1.1, time - peers[i].enter);
-          peers[i].far = 1 - 0.42 * peers[i].z;
-          peers[i].depth = 1 - 0.22 * peers[i].z;
-        }
-
-        ctx.lineWidth = 1;
-        for (let i = 0; i < edges.length; i++) {
-          const a = peers[edges[i][0]];
-          const b = peers[edges[i][1]];
-          const presence = 0.4 + 0.6 * Math.min(a.awake, b.awake);
-          const lift = edgeHeat[i] * 0.08;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          const fade = (a.far + b.far) / 2;
-          ctx.strokeStyle = "rgba(255, 255, 255, " + (Math.min(0.17, (narrow ? 0.11 : 0.09) * a.tint * presence * fade + lift) * Math.min(a.seen, b.seen)).toFixed(3) + ")";
-          ctx.stroke();
-        }
-
-        for (let i = 0; i < rings.length; i++) {
-          const r = rings[i];
-          const p = peers[r.peer];
-          const e = 1 - Math.pow(1 - r.t, 3);
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, (5 + e * (narrow ? 11 : 24)) * p.depth, 0, Math.PI * 2);
-          ctx.strokeStyle = "rgba(245, 245, 245, " + (0.32 * p.far * smoothstep(0, 0.12, r.t) * Math.pow(1 - r.t, 1.5)).toFixed(3) + ")";
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-
-        for (let i = 0; i < packets.length; i++) {
-          const pk = packets[i];
-          if (pk.wait > 0) continue;
-          const a = peers[pk.from];
-          const b = peers[pk.to];
-          const s = packetLook(pk);
-          const e = (1 - pk.ease) * pk.t + pk.ease * (pk.t * pk.t * (3 - 2 * pk.t));
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const px = a.x + dx * e;
-          const py = a.y + dy * e;
-          const tail = Math.min(s.trail, len * e);
-          const alpha = s.alpha * (a.far + (b.far - a.far) * e) * smoothstep(0, 0.1, pk.t) * (1 - smoothstep(0.94, 1, pk.t));
-          const tx = px - (dx / len) * tail;
-          const ty = py - (dy / len) * tail;
-
-          const grad = ctx.createLinearGradient(tx, ty, px, py);
-          grad.addColorStop(0, "rgba(245, 245, 245, 0)");
-          grad.addColorStop(1, "rgba(245, 245, 245, " + (alpha * 0.7).toFixed(3) + ")");
-          ctx.beginPath();
-          ctx.moveTo(tx, ty);
-          ctx.lineTo(px, py);
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = pk.kind === "ask" ? 0.8 : 1.1;
-          ctx.stroke();
-
-          const size = s.size * (a.depth + (b.depth - a.depth) * e) * (1 - 0.4 * smoothstep(0.9, 1, pk.t));
-          ctx.fillStyle = "rgba(245, 245, 245, " + alpha.toFixed(3) + ")";
-          if (s.square) {
-            ctx.fillRect(px - size / 2, py - size / 2, size, size);
-          } else {
-            ctx.beginPath();
-            ctx.arc(px, py, size, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        for (let k = 0; k < drawOrder.length; k++) {
-          const p = peers[drawOrder[k]];
-          const base = (p.reliable ? 0.4 : 0.36) + Math.sin(time * p.breathRate + p.breath) * 0.04;
-          const alpha = p.seen * Math.min(0.92, (0.45 + 0.55 * p.awake) * (base * p.far + p.shown * 0.45 + p.hold * 0.28) + p.hov * 0.3);
-          ctx.fillStyle = "rgba(245, 245, 245, " + alpha.toFixed(3) + ")";
-          if (p.reliable) {
-            const size = 4.5 * p.depth + p.shown * 1.2 + p.hold * (narrow ? 1 : 1.5) + p.hov * 0.5;
-            ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size);
-          } else {
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, 2.2 * p.depth + p.shown * 0.7 + p.hold * 0.75 + p.hov * 0.4, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      }
-
-      function resize() {
-        const rect = stage.getBoundingClientRect();
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        width = rect.width;
-        height = rect.height;
-        narrow = width < 600;
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (width !== builtWidth) {
-          builtWidth = width;
-          buildMesh();
-        }
-        if (reducedMotion) time = 2;
-        draw();
-      }
-
-      function loop(now) {
-        const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 1 / 60;
-        lastFrame = now;
-        step(dt);
-        draw();
-        if (visible && !reducedMotion) {
-          rafId = requestAnimationFrame(loop);
-        }
-      }
-
-      function pointerAt(e) {
-        if (e.pointerType === "touch") return;
-        const rect = stage.getBoundingClientRect();
-        mouse.x = e.clientX - rect.left;
-        mouse.y = e.clientY - rect.top;
-      }
-
-      stage.addEventListener("pointermove", pointerAt);
-      stage.addEventListener("pointerleave", function () {
-        mouse.x = -9999;
-        mouse.y = -9999;
-      });
-
-      if (window.ResizeObserver) {
-        new ResizeObserver(resize).observe(stage);
-      } else {
-        window.addEventListener("resize", resize);
-      }
-      resize();
-
-      if (!reducedMotion) {
-        if (window.IntersectionObserver) {
-          new IntersectionObserver(function (entries) {
-            visible = entries[0].isIntersecting;
-            cancelAnimationFrame(rafId);
-            if (visible) {
-              lastFrame = 0;
-              rafId = requestAnimationFrame(loop);
-            }
-          }).observe(stage);
+      function settle() {
+        if (onScreen && !calm.matches && !player.open) {
+          loop.play().catch(function () {});
         } else {
-          rafId = requestAnimationFrame(loop);
+          loop.pause();
         }
       }
 
-      stage.addEventListener("preview-query", function () {
-        if (!reducedMotion) spawnDistributedQuery();
+      new IntersectionObserver(function (entries) {
+        onScreen = entries[entries.length - 1].isIntersecting;
+        settle();
+      }).observe(village);
+      calm.addEventListener("change", settle);
+      narrow.addEventListener("change", function () {
+        loop.load();
+        settle();
       });
+
+      if (player.showModal) {
+        document.getElementById("filmLink").addEventListener("click", function (event) {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          player.showModal();
+          settle();
+          film.play().catch(function () {});
+        });
+        player.addEventListener("click", function (event) {
+          if (event.target === player || event.target.closest("button")) player.close();
+        });
+        player.addEventListener("close", function () {
+          film.pause();
+          settle();
+        });
+      }
 
       const installKindWrap = document.getElementById("installKindWrap");
       const installKindBtn = document.getElementById("installKindBtn");
