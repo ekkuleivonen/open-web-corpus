@@ -280,7 +280,7 @@ function BrowseContent({
 
                   <form
                     role="search"
-                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full pl-5 pr-2.5 transition-colors sunk focus-within:inset-ring-1 focus-within:inset-ring-ring/75"
+                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full pl-5 pr-2.5 transition-colors sunk"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(researchId, browse.draft);

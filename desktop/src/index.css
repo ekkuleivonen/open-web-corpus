@@ -66,7 +66,6 @@
     --color-selected: var(--selected);
     --color-found: var(--found);
     --color-found-text: var(--found-text);
-    --color-found-mark: var(--found-mark);
     --color-well: var(--well);
 }
 
@@ -108,7 +107,6 @@
     --selected: #dedad0;
     --found: #e0b040;
     --found-text: #121214;
-    --found-mark: #a06f10;
     --tile-edge: inset 0 1px 0.5px rgb(255 255 255 / 0.4), inset 0 -1px 1px rgb(0 0 0 / 0.18);
     --slot-edge: inset 0 1px 1px rgb(0 0 0 / 0.12);
     --well-edge: inset 0 1px 2px rgb(60 50 30 / 0.14), inset 0 0 0 1px rgb(60 50 30 / 0.13);
@@ -149,7 +147,6 @@
         --selected: #2b2c30;
         --found: #dcb35c;
         --found-text: #e5c88b;
-        --found-mark: #dcb35c;
         --tile-edge: inset 0 1px 0.5px rgb(255 255 255 / 0.45), inset 0 -1px 1px rgb(0 0 0 / 0.38);
         --slot-edge: inset 0 1px 1.5px rgb(0 0 0 / 0.55), 0 0.5px 0 rgb(255 255 255 / 0.12);
         --well-edge: inset 0 1.5px 3px rgb(0 0 0 / 0.75), inset 0 0 0 1px rgb(0 0 0 / 0.4), 0 1px 0 rgb(255 255 255 / 0.09);

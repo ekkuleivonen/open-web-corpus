@@ -45,7 +45,7 @@ export function OmniboxInput({
     <form
       role="search"
       className={cn(
-        "flex h-8 min-w-0 items-center gap-2 rounded-full sunk px-3.5 transition-shadow focus-within:inset-ring-1 focus-within:inset-ring-ring/75",
+        "flex h-8 min-w-0 items-center gap-2 rounded-full sunk px-3.5",
         className,
       )}
       onFocus={() => setFocused(true)}
