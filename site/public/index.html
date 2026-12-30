@@ -404,6 +404,52 @@
       box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 10px 70px rgba(0, 0, 0, 0.45);
     }
 
+    .window[hidden] {
+      display: none;
+    }
+
+    .bar-title {
+      color: #a6a6ab;
+      font: 500 13px/28px var(--font-mono);
+    }
+
+    .terminal pre {
+      margin: 0;
+      aspect-ratio: 2400 / 1192;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      padding: 28px 32px;
+      background: #0b0c0d;
+      color: var(--text);
+      font: 14px/1.7 var(--font-mono);
+    }
+
+    .terminal .prompt {
+      color: #6f6e6a;
+      user-select: none;
+    }
+
+    .terminal .cmd {
+      color: var(--fg);
+    }
+
+    .terminal .head {
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .terminal .ok {
+      color: #7fc88a;
+    }
+
+    @media (max-width: 720px) {
+      .terminal pre {
+        aspect-ratio: 960 / 1152;
+        padding: 18px 16px;
+        font-size: 11.5px;
+      }
+    }
+
     .shot img {
       display: block;
       width: 100%;
@@ -423,6 +469,7 @@
     .lights {
       display: flex;
       gap: 8px;
+      min-width: 52px;
     }
 
     .lights i {
@@ -978,27 +1025,57 @@
     </div>
 
     <figure class="shot">
-      <div class="window">
+      <div class="window" id="appWindow">
         <div class="bar">
           <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
           <div class="views" role="tablist" aria-label="The app’s three views">
-            <button type="button" role="tab" id="tab-browse" aria-controls="view-browse" aria-selected="true">Browse</button>
-            <button type="button" role="tab" id="tab-sql" aria-controls="view-sql" aria-selected="false" tabindex="-1">SQL</button>
+            <button type="button" role="tab" id="tab-browse" aria-controls="view-browse" aria-selected="false" tabindex="-1">Browse</button>
+            <button type="button" role="tab" id="tab-sql" aria-controls="view-sql" aria-selected="true">SQL</button>
             <button type="button" role="tab" id="tab-agent" aria-controls="view-agent" aria-selected="false" tabindex="-1">Agent</button>
           </div>
         </div>
-        <picture role="tabpanel" id="view-browse" aria-labelledby="tab-browse">
+        <picture role="tabpanel" id="view-browse" aria-labelledby="tab-browse" hidden>
           <source media="(max-width: 720px)" srcset="home/app-browse-phone.webp" width="960" height="1200">
-          <img src="home/app-browse.webp" width="2400" height="1240" alt="The app’s Browse view, with saved pages that mention Sherlock Holmes">
+          <img src="home/app-browse.webp" width="2400" height="1240" loading="lazy" alt="The app’s Browse view, with saved pages that mention Sherlock Holmes">
         </picture>
-        <picture role="tabpanel" id="view-sql" aria-labelledby="tab-sql" hidden>
+        <picture role="tabpanel" id="view-sql" aria-labelledby="tab-sql">
           <source media="(max-width: 720px)" srcset="home/app-sql-phone.webp" width="960" height="1200">
-          <img src="home/app-sql.webp" width="2400" height="1240" loading="lazy" alt="The app’s SQL view, with a query that finds the cheapest five-star books and the rows it gives back">
+          <img src="home/app-sql.webp" width="2400" height="1240" alt="The app’s SQL view, with a query that finds the cheapest five-star books and the rows it gives back">
         </picture>
         <picture role="tabpanel" id="view-agent" aria-labelledby="tab-agent" hidden>
           <source media="(max-width: 720px)" srcset="home/app-agent-phone.webp" width="960" height="1200">
           <img src="home/app-agent.webp" width="2400" height="1240" loading="lazy" alt="The app’s Agent view, where an agent answers which genres have the most books with a chart">
         </picture>
+      </div>
+      <div class="window terminal" id="terminalWindow" hidden>
+        <div class="bar">
+          <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="bar-title">owc</span>
+          <span class="lights" aria-hidden="true"></span>
+        </div>
+<pre aria-label="A terminal running owc commands: start a solo peer, crawl a site, then query it with SQL"><span class="prompt">$ </span><span class="cmd">owc network create --solo</span>
+<span class="prompt">$ </span><span class="cmd">owc status</span>
+<span class="head">Solo mode · 7f3a9c2e</span>
+<span class="head">Peer</span>
+  Status:        <span class="ok">running</span>
+  Version:       0.1.35
+  Complete:      <span class="ok">yes</span>
+  Active crawls: 0
+
+<span class="prompt">$ </span><span class="cmd">owc crawl 'https://books.toscrape.com/*' --limit 50</span>
+crawl for https://books.toscrape.com/*: capped, 50 pages captured
+
+<span class="prompt">$ </span><span class="cmd">owc sql "SELECT site, pages, captures FROM hosts"</span>
+ site                 pages  captures
+ books.toscrape.com   50     50
+
+<span class="prompt">$ </span><span class="cmd">owc sql "SELECT d.text FROM dom d WHERE css('.product_pod h3 a') LIMIT 4"</span>
+ text
+ A Light in the ...
+ Tipping the Velvet
+ Soumission
+ Sharp Objects
+</pre>
       </div>
     </figure>
   </div>
@@ -1304,6 +1381,9 @@
               const note = option.getAttribute("data-note") || "";
               installCmd.textContent = "curl -fsSL " + url + " | sh";
               installKindLabel.textContent = label;
+              const headless = label === "Headless";
+              document.getElementById("appWindow").hidden = headless;
+              document.getElementById("terminalWindow").hidden = !headless;
               if (installNote && note) {
                 installNote.textContent = note;
               }
