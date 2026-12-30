@@ -982,18 +982,18 @@
         <div class="bar">
           <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
           <div class="views" role="tablist" aria-label="The app’s three views">
-            <button type="button" role="tab" id="tab-browse" aria-controls="view-browse" aria-selected="true">Browse</button>
-            <button type="button" role="tab" id="tab-sql" aria-controls="view-sql" aria-selected="false" tabindex="-1">SQL</button>
+            <button type="button" role="tab" id="tab-browse" aria-controls="view-browse" aria-selected="false" tabindex="-1">Browse</button>
+            <button type="button" role="tab" id="tab-sql" aria-controls="view-sql" aria-selected="true">SQL</button>
             <button type="button" role="tab" id="tab-agent" aria-controls="view-agent" aria-selected="false" tabindex="-1">Agent</button>
           </div>
         </div>
-        <picture role="tabpanel" id="view-browse" aria-labelledby="tab-browse">
+        <picture role="tabpanel" id="view-browse" aria-labelledby="tab-browse" hidden>
           <source media="(max-width: 720px)" srcset="home/app-browse-phone.webp" width="960" height="1200">
-          <img src="home/app-browse.webp" width="2400" height="1240" alt="The app’s Browse view, with saved pages that mention Sherlock Holmes">
+          <img src="home/app-browse.webp" width="2400" height="1240" loading="lazy" alt="The app’s Browse view, with saved pages that mention Sherlock Holmes">
         </picture>
-        <picture role="tabpanel" id="view-sql" aria-labelledby="tab-sql" hidden>
+        <picture role="tabpanel" id="view-sql" aria-labelledby="tab-sql">
           <source media="(max-width: 720px)" srcset="home/app-sql-phone.webp" width="960" height="1200">
-          <img src="home/app-sql.webp" width="2400" height="1240" loading="lazy" alt="The app’s SQL view, with a query that finds the cheapest five-star books and the rows it gives back">
+          <img src="home/app-sql.webp" width="2400" height="1240" alt="The app’s SQL view, with a query that finds the cheapest five-star books and the rows it gives back">
         </picture>
         <picture role="tabpanel" id="view-agent" aria-labelledby="tab-agent" hidden>
           <source media="(max-width: 720px)" srcset="home/app-agent-phone.webp" width="960" height="1200">
