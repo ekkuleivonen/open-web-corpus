@@ -122,9 +122,7 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
             let _ = owc::moving::remove_manifest(&peer);
             fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
             let _ = owc_store::sync_dir(&peer);
-            File::open(data)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| e.to_string())?;
+            owc_store::sync_dir(data).map_err(|e| e.to_string())?;
             return Ok(true);
         }
         let _ = owc::moving::remove_manifest(&peer);

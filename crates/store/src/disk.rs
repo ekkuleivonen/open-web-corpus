@@ -1,19 +1,8 @@
-#[cfg(not(unix))]
 use std::fs;
-#[cfg(unix)]
-use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
-#[cfg(unix)]
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-pub fn sync_dir(_dir: &Path) -> io::Result<()> {
-    Ok(())
-}
+pub use owc_keys::sync_dir;
 
 #[cfg(unix)]
 pub(crate) fn file_id(meta: &fs::Metadata) -> u64 {

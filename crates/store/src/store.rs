@@ -761,7 +761,7 @@ impl Store {
     }
 
     pub fn mend(&mut self, path: &Path, good: &Path) -> io::Result<()> {
-        crate::disk::sync_dir(good)?;
+        File::options().write(true).open(good)?.sync_all()?;
         fs::rename(good, path)?;
         sync_dir(path.parent().unwrap())?;
         self.report_intact(path);
