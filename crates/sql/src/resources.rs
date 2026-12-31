@@ -103,9 +103,8 @@ fn disk_spaces(dir: &Path) -> Option<(u64, u64)> {
     let text = resolved.to_string_lossy();
     let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
     let target = Path::new(stripped);
-    let disks = Disks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list().ok()?;
     disks
-        .list()
         .iter()
         .filter(|disk| target.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())
