@@ -10,16 +10,15 @@ use owc_control::{
     COMMAND_BROWSER_REINSTALL, COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DELETE_VIEW,
     COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LIST_VIEWS, COMMAND_LOGS, COMMAND_QUERY,
     COMMAND_SAVE_VIEW, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener,
-    CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES,
-    PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request, Response, Value, read_frame_with_limit,
-    write_frame,
+    ControlStream, CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES, MAX_LOG_ENTRIES,
+    MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request, Response, Value,
+    read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_sql::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy, TextBuilder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -88,7 +87,7 @@ struct ConnectionContext {
     active_crawls: ActiveCrawls,
     progress_capacity: usize,
     write_timeout: Duration,
-    stop_tx: mpsc::UnboundedSender<UnixStream>,
+    stop_tx: mpsc::UnboundedSender<ControlStream>,
     crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
     readers: Arc<Readers>,
     crawl_store: Arc<CrawlStore>,
@@ -254,7 +253,7 @@ where
     let active_crawls = discovery.running_peer.active_crawls.clone();
 
     let (cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
-    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
+    let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<ControlStream>();
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
     let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
     let (restart_tx, mut restart_rx) = mpsc::unbounded_channel::<(String, PathBuf)>();
@@ -726,7 +725,7 @@ async fn write_bounded(
     )
 }
 
-async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
+async fn handle_connection(mut stream: ControlStream, ctx: ConnectionContext) {
     let ConnectionContext {
         discovery,
         active_crawls,
@@ -1491,7 +1490,10 @@ impl Framer {
 mod tests {
 
     use super::*;
+    #[cfg(unix)]
+    use tokio::net::UnixStream;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_query_is_dropped_when_its_client_hangs_up() {
         let (mut peer_side, client_side) = UnixStream::pair().unwrap();
@@ -1594,10 +1596,12 @@ mod tests {
         assert_eq!(framer.push(row), Err(limits.output_exceeded()));
     }
 
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_failed_crawl_reaches_the_client_before_another_sites_loan_expires() {
         use owc_control::{Client, CrawlArgs};
         let (mut peer, client) = UnixStream::pair().unwrap();
+        let client: ControlStream = client.into();
         let (progress, mut events) = mpsc::channel(2);
         let (done, _reports) = mpsc::unbounded_channel();
         let start = tokio::time::Instant::now();

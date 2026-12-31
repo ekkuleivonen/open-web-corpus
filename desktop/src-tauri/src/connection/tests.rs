@@ -82,7 +82,7 @@ impl Fixture {
             .is_none()
         );
     }
-    async fn reply(&self, response: Response) -> UnixStream {
+    async fn reply(&self, response: Response) -> owc_control::ControlStream {
         let mut stream = timeout(Duration::from_secs(2), self.listener.accept())
             .await
             .unwrap()

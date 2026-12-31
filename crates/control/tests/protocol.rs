@@ -1,25 +1,44 @@
-#![cfg(unix)]
-
+#[cfg(unix)]
 use std::fs;
 use std::io::Cursor;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener as StdUnixListener;
 
 use minicbor::Encoder;
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_STATUS, CaptureEvent, Client, ClientError, ControlError,
-    ControlListener, CrawlArgs, ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES,
-    MAX_SOCKET_PATH_BYTES, PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ERROR,
-    RESPONSE_STATUS, Request, Response, StatusInfo, Value, read_frame, read_frame_with_limit,
-    socket_path, write_frame,
+    COMMAND_CRAWL, CaptureEvent, Client, ClientError, ControlListener, ControlStream, CrawlArgs,
+    ErrorCode, FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
+    RESPONSE_ANSWER, RESPONSE_ERROR, RESPONSE_STATUS, Request, Response, StatusInfo, Value,
+    read_frame, read_frame_with_limit, write_frame,
 };
+#[cfg(unix)]
+use owc_control::{COMMAND_STATUS, ControlError, MAX_SOCKET_PATH_BYTES, socket_path};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
+#[cfg(unix)]
 fn short_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
         .unwrap()
+}
+
+#[cfg(unix)]
+async fn stream_pair() -> (ControlStream, ControlStream) {
+    let (client, server) = UnixStream::pair().unwrap();
+    (client.into(), server.into())
+}
+
+#[cfg(windows)]
+async fn stream_pair() -> (ControlStream, ControlStream) {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = ControlListener::bind(dir.path()).unwrap();
+    let path = listener.path().to_path_buf();
+    let (client, server) = tokio::join!(owc_control::connect_path(&path), listener.accept());
+    (client.unwrap(), server.unwrap())
 }
 
 #[tokio::test]
@@ -232,7 +251,7 @@ async fn requesting_one_crawl_returns_when_saved_without_waiting_for_a_report() 
         from: Some("https://books.toscrape.com/catalogue/page-2.html".into()),
         limit: Some(100),
     };
-    let (client, mut peer) = UnixStream::pair().unwrap();
+    let (client, mut peer) = stream_pair().await;
     let request = Client::from_stream(client).request_crawl(args.clone());
     let saved = async {
         let sent: Request = read_frame(&mut peer).await.unwrap().unwrap();
@@ -251,7 +270,7 @@ async fn requesting_one_crawl_returns_when_saved_without_waiting_for_a_report() 
 
 #[tokio::test]
 async fn client_treats_premature_eof_before_crawl_done_as_error() {
-    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let (client_stream, mut server_stream) = stream_pair().await;
     let server = tokio::spawn(async move {
         let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
         let event = CaptureEvent {
@@ -283,7 +302,7 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
 
 #[tokio::test]
 async fn client_treats_premature_eof_before_answer_done_as_error() {
-    let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+    let (client_stream, mut server_stream) = stream_pair().await;
     let server = tokio::spawn(async move {
         let _: Request = read_frame(&mut server_stream).await.unwrap().unwrap();
         let part = QueryAnswer {
@@ -304,6 +323,7 @@ async fn client_treats_premature_eof_before_answer_done_as_error() {
     assert!(matches!(result, Err(ClientError::Protocol(_))));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn socket_permissions_non_socket_refusal_and_path_length_limit() {
     let dir = short_dir();
@@ -347,6 +367,7 @@ async fn socket_permissions_non_socket_refusal_and_path_length_limit() {
     assert!(connect_err.to_string().contains("--data"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn stale_socket_is_replaced_when_unbound() {
     let dir = short_dir();
@@ -395,7 +416,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
         },
     };
     for missing in [true, false] {
-        let (client, mut server) = UnixStream::pair().unwrap();
+        let (client, mut server) = stream_pair().await;
         let coverage = status.clone();
         let reply = tokio::spawn(async move {
             let _: Request = read_frame(&mut server).await.unwrap().unwrap();
@@ -451,7 +472,7 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
     for allow in [true, false] {
         let mut expected = check.clone();
         expected.allow_no_sandbox = allow;
-        let (client, mut server) = UnixStream::pair().unwrap();
+        let (client, mut server) = stream_pair().await;
         let reply = expected.clone();
         let handle = tokio::spawn(async move {
             let req: Request = read_frame(&mut server).await.unwrap().unwrap();
@@ -468,7 +489,7 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         assert_eq!(received, expected);
     }
 
-    let (client, mut server) = UnixStream::pair().unwrap();
+    let (client, mut server) = stream_pair().await;
     let reply = BrowserCheck {
         lock: Some(owc_control::PeerLock::browser_broken()),
         ..check.clone()
@@ -542,7 +563,7 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
     .unwrap();
     assert!(!legacy_save.create_only);
 
-    let (client, mut server) = UnixStream::pair().unwrap();
+    let (client, mut server) = stream_pair().await;
     let expected = vec![info.clone()];
     let handle = tokio::spawn(async move {
         let req: Request = read_frame(&mut server).await.unwrap().unwrap();
@@ -555,7 +576,7 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
     handle.await.unwrap();
     assert_eq!(received, vec![info.clone()]);
 
-    let (client, mut server) = UnixStream::pair().unwrap();
+    let (client, mut server) = stream_pair().await;
     let expected_req = save_req.clone();
     let expected_view = info.clone();
     let handle = tokio::spawn(async move {
@@ -572,7 +593,7 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
     handle.await.unwrap();
     assert_eq!(received, info);
 
-    let (client, mut server) = UnixStream::pair().unwrap();
+    let (client, mut server) = stream_pair().await;
     let expected_req = delete_req.clone();
     let deleted = vec!["top_hosts".into(), "recent_pages".into()];
     let expected_deleted = deleted.clone();
@@ -638,7 +659,7 @@ fn the_published_0_1_29_sql_reply_keeps_its_coverage_after_an_update() {
 #[tokio::test]
 async fn unsupported_crawl_reads_and_handover_ask_for_a_peer_restart() {
     for request in 0..3 {
-        let (client, mut peer) = UnixStream::pair().unwrap();
+        let (client, mut peer) = stream_pair().await;
         let mut client = Client::from_stream(client);
         let answer = async {
             let _: Request = read_frame(&mut peer).await.unwrap().unwrap();
@@ -719,4 +740,81 @@ fn peer_report_lock_reason_round_trips_and_decodes_older_reports_without_it() {
     let legacy_decoded: PeerReport = minicbor::decode(&legacy).unwrap();
     assert!(!legacy_decoded.renders_pages);
     assert_eq!(legacy_decoded.lock_reason, None);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_named_pipe_isolates_peers_enforces_exclusivity_and_closes_on_drop() {
+    use owc_control::{connect, socket_path};
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let path_a = socket_path(dir_a.path());
+    let path_b = socket_path(dir_b.path());
+    assert!(path_a.to_string_lossy().starts_with(r"\\.\pipe\owc-"));
+    assert_ne!(path_a, path_b);
+
+    let upper = std::path::PathBuf::from(dir_a.path().to_string_lossy().to_ascii_uppercase());
+    assert_eq!(socket_path(&upper), path_a);
+
+    let listener_a = ControlListener::bind(dir_a.path()).unwrap();
+    let listener_b = ControlListener::bind(dir_b.path()).unwrap();
+
+    let duplicate = ControlListener::bind(dir_a.path());
+    assert!(duplicate.is_err());
+
+    let (client_a, server_a) = tokio::join!(Client::connect(dir_a.path()), listener_a.accept());
+    let mut server_a = server_a.unwrap();
+    let client_a = client_a.unwrap();
+    let (status_a, ()) = tokio::join!(client_a.status(), async {
+        let req: Request = read_frame(&mut server_a).await.unwrap().unwrap();
+        assert_eq!(req, Request::status());
+        write_frame(
+            &mut server_a,
+            &Response::status(StatusInfo {
+                peer_id: "peer-a".into(),
+                protocol_version: PROTOCOL_VERSION,
+                active_crawls: 0,
+                pid: None,
+                network_id: "net-a".into(),
+                fleet_id: "fleet-a".into(),
+                fleet_ids: Default::default(),
+                removed: Vec::new(),
+                board_peers: 1,
+                contacts: None,
+                chunks: Default::default(),
+                fetch_memory: None,
+                browser: None,
+                software_version: None,
+                name: None,
+                contribution: Default::default(),
+                sql: None,
+                neighbours: Default::default(),
+                solo: Some(true),
+                moving: None,
+                damaged_files: vec![],
+                connections: Default::default(),
+                uptime: None,
+                lock: None,
+                can_rename: false,
+                disk_full: false,
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(status_a.unwrap().peer_id, "peer-a");
+
+    let (client_b, server_b) = tokio::join!(connect(dir_b.path()), listener_b.accept());
+    assert!(client_b.is_ok());
+    assert!(server_b.is_ok());
+
+    drop(server_a);
+    drop(listener_a);
+    match Client::connect(dir_a.path()).await {
+        Err(ClientError::NotRunning(_)) => {}
+        Err(error) => panic!("expected NotRunning after dropping listener, got {error}"),
+        Ok(_) => panic!("expected NotRunning after dropping listener, got connected client"),
+    }
 }

@@ -3,7 +3,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncRead, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
@@ -14,7 +13,7 @@ use crate::protocol::{
     RESPONSE_STATUS, RESPONSE_STOPPED, RESPONSE_VIEW, RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED,
     RecentLogs, Request, Response, SaveViewRequest, StatusInfo, ViewInfo,
 };
-use crate::transport::{connect, socket_path};
+use crate::transport::{ControlStream, connect, socket_path};
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -68,7 +67,7 @@ pub enum StartedCrawl {
 }
 
 pub struct Client {
-    stream: UnixStream,
+    stream: ControlStream,
 }
 
 impl Client {
@@ -88,7 +87,7 @@ impl Client {
         }
     }
 
-    pub fn from_stream(stream: UnixStream) -> Client {
+    pub fn from_stream(stream: ControlStream) -> Client {
         Client { stream }
     }
 
