@@ -336,7 +336,7 @@ async fn a_search_reads_the_text_index_as_it_was_when_the_question_began() {
 
 #[tokio::test]
 async fn damage_that_still_decodes_is_an_error_and_never_no_matches() {
-    use std::os::unix::fs::FileExt;
+    use std::io::{Seek, SeekFrom, Write};
     let pages = legal();
     let sql = "SELECT url FROM search('privacy')";
     assert_eq!(pages.urls(sql).await.len(), 3);
@@ -346,11 +346,13 @@ async fn damage_that_still_decodes_is_an_error_and_never_no_matches() {
     let postings = files().find(|p| p.extension().is_some_and(|e| e == "idx"));
     let postings = postings.unwrap();
     let byte = fs::read(&postings).unwrap()[0];
-    let file = fs::OpenOptions::new().write(true).open(&postings).unwrap();
-    file.write_all_at(&[byte ^ 1], 0).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&postings).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&[byte ^ 1]).unwrap();
     let error = pages.ask(sql).await.unwrap_err();
     assert!(error.contains("does not match its checksum"), "{error}");
-    file.write_all_at(&[byte], 0).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&[byte]).unwrap();
     assert_eq!(pages.urls(sql).await.len(), 3);
     pages.readers.check_text().unwrap();
     fs::write(folder.join("meta.json"), b"broken").unwrap();

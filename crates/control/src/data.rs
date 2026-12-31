@@ -10,6 +10,14 @@ pub fn suggested_network_name() -> Option<String> {
     account_network_name(user.gecos.to_str().unwrap_or_default(), &user.name)
 }
 
+#[cfg(not(unix))]
+pub fn suggested_network_name() -> Option<String> {
+    let login = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .ok()?;
+    account_network_name("", &login)
+}
+
 fn account_network_name(full: &str, login: &str) -> Option<String> {
     let first = full
         .split(',')
@@ -56,9 +64,17 @@ pub fn check_network_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub fn default_data_dir(home: Option<&Path>) -> Option<PathBuf> {
     home.filter(|home| !home.as_os_str().is_empty())
         .map(|home| home.join(".local/share/owc"))
+}
+
+#[cfg(windows)]
+pub fn default_data_dir(local_app_data: Option<&Path>) -> Option<PathBuf> {
+    local_app_data
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join("owc"))
 }
 
 pub fn is_default_data_dir(data: &Path, home: Option<&Path>) -> bool {
@@ -77,11 +93,35 @@ pub fn is_default_data_dir(data: &Path, home: Option<&Path>) -> bool {
 pub fn data_dir(given: Option<PathBuf>, home: Option<String>) -> Result<PathBuf, String> {
     given
         .or_else(|| default_data_dir(home.as_deref().map(Path::new)))
-        .ok_or_else(|| "no --data given, and HOME is not set".to_owned())
+        .ok_or_else(|| {
+            if cfg!(windows) {
+                "no --data given, and LOCALAPPDATA is not set".to_owned()
+            } else {
+                "no --data given, and HOME is not set".to_owned()
+            }
+        })
 }
 
 pub fn resolve_data_dir(given: Option<PathBuf>) -> Result<PathBuf, String> {
-    data_dir(given, std::env::var("HOME").ok())
+    #[cfg(windows)]
+    let base = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|profile| {
+                    PathBuf::from(profile)
+                        .join("AppData")
+                        .join("Local")
+                        .to_string_lossy()
+                        .into_owned()
+                })
+        });
+    #[cfg(not(windows))]
+    let base = std::env::var("HOME").ok();
+    data_dir(given, base)
 }
 
 pub fn peer_dir(data: &Path) -> PathBuf {
@@ -130,7 +170,12 @@ mod tests {
             data_dir(Some("/given".into()), some("/h")),
             Ok("/given".into())
         );
-        assert_eq!(data_dir(None, some("/h")), Ok("/h/.local/share/owc".into()));
+        let expected = if cfg!(windows) {
+            PathBuf::from("/h").join("owc")
+        } else {
+            PathBuf::from("/h/.local/share/owc")
+        };
+        assert_eq!(data_dir(None, some("/h")), Ok(expected));
         assert!(data_dir(None, some("")).is_err());
         assert!(data_dir(None, None).is_err());
     }

@@ -1,6 +1,5 @@
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -20,6 +19,7 @@ use crate::session::{
     CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
     extract_json_text,
 };
+use crate::shell_path::{private_tempdir, restrict_private_file};
 use crate::stdio::{collect_exit_error, spawn_stderr_tail, spawn_stdin_writer};
 
 pub(crate) const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -136,10 +136,7 @@ fn write_session_files(
     policy: &SessionPolicy,
     instructions: &str,
 ) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
-    let dir = tempfile::Builder::new()
-        .prefix("owc-pi-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()
+    let dir = private_tempdir("owc-pi-", None)
         .map_err(|error| format!("creating temporary Pi config directory: {error}"))?;
     let servers: Map<String, Value> = policy
         .mcp_servers
@@ -165,7 +162,7 @@ fn write_session_files(
         (&prompt, instructions.to_owned()),
     ] {
         fs::write(path, text).map_err(|error| format!("writing Pi session files: {error}"))?;
-        fs::set_permissions(path, Permissions::from_mode(0o600))
+        restrict_private_file(path)
             .map_err(|error| format!("securing Pi session files: {error}"))?;
     }
     Ok((dir, extension, prompt))
@@ -472,9 +469,11 @@ async fn drive(cfg: PiDriverConfig, ctx: DriverContext) -> Result<(), String> {
     outcome
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::collections::HashMap;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
 

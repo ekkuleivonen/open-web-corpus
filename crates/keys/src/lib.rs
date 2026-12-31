@@ -1,3 +1,6 @@
+#[cfg(not(unix))]
+use std::fs;
+#[cfg(unix)]
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
@@ -17,6 +20,16 @@ pub fn load(dir: &Path) -> io::Result<SecretKey> {
     Ok(SecretKey::from_bytes(&seed))
 }
 
+#[cfg(unix)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub fn save_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
@@ -26,7 +39,7 @@ pub fn save_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(path)?;
-    File::open(dir)?.sync_all()
+    sync_dir(dir)
 }
 
 pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -47,7 +60,7 @@ pub fn replace_private_if(
     temp.as_file().sync_all()?;
     check()?;
     temp.persist(path).map_err(|error| error.error)?;
-    File::open(dir)?.sync_all()
+    sync_dir(dir)
 }
 
 pub fn create(dir: &Path, fleet: &FleetSecret) -> io::Result<SecretKey> {

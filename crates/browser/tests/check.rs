@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -384,7 +386,7 @@ async fn an_install_waits_for_another_install_to_finish() {
     let browsers = fake_install(home.path());
     std::fs::remove_file(browsers.folder().join(".installed")).unwrap();
     let held = std::fs::File::create(home.path().join(".install.lock")).unwrap();
-    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    held.lock().unwrap();
     let waiting = tokio::spawn({
         let browsers = browsers.clone();
         async move { browsers.install().await }

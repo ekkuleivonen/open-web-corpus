@@ -407,7 +407,7 @@ impl RunningPeer {
                 }
             })?;
         ensure!(stamp == checked);
-        std::fs::File::open(path.parent().unwrap())?.sync_all()?;
+        owc_store::sync_dir(path.parent().unwrap())?;
         self.note_read(chunk, checked);
         Ok((path, stamp.size()))
     }

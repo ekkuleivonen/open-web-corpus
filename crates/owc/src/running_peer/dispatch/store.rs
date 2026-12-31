@@ -309,7 +309,7 @@ impl RunningPeer {
             }
             space.commit(size);
             used.fetch_sub(old, Ordering::Relaxed);
-            File::open(file.parent().unwrap())?.sync_all()?;
+            owc_store::sync_dir(file.parent().unwrap())?;
             anyhow::Ok(())
         })
         .await??;
@@ -337,7 +337,7 @@ impl RunningPeer {
             let size = file.metadata()?.len();
             fs::remove_file(&file)?;
             used.fetch_sub(size, Ordering::Relaxed);
-            File::open(file.parent().unwrap())?.sync_all()?;
+            owc_store::sync_dir(file.parent().unwrap())?;
             Ok(())
         })
         .await?
@@ -347,7 +347,7 @@ impl RunningPeer {
 fn keep_damaged(file: &Path) -> Result<PathBuf> {
     let kept = file.with_extension(format!("{:032x}.damaged", rand::random::<u128>()));
     fs::hard_link(file, &kept)?;
-    File::open(file.parent().unwrap())?.sync_all()?;
+    owc_store::sync_dir(file.parent().unwrap())?;
     Ok(kept)
 }
 

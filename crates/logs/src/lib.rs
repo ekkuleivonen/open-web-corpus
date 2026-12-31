@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
+#[cfg(unix)]
 use std::fs::{self, DirBuilder, File};
+#[cfg(not(unix))]
+use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
@@ -165,16 +167,43 @@ pub fn subscriber(data: &Path) -> io::Result<impl Subscriber + Send + Sync + 'st
     subscriber_with_levels(data, levels)
 }
 
+#[cfg(unix)]
+fn create_private_dir(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)
+}
+
+#[cfg(unix)]
+fn file_key(_path: &Path, metadata: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    metadata.ino().to_string()
+}
+
+#[cfg(windows)]
+fn file_key(path: &Path, metadata: &fs::Metadata) -> String {
+    use std::os::windows::fs::MetadataExt as _;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    format!("{name}-{}", metadata.creation_time())
+}
+
 fn subscriber_with_levels(
     data: &Path,
     levels: EnvFilter,
 ) -> io::Result<impl Subscriber + Send + Sync + 'static> {
     let folder = folder(data);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)?;
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    create_private_dir(&folder)?;
     let files = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(PREFIX)
@@ -206,13 +235,13 @@ pub fn recent(data: &Path, limit: usize, at_least: Level) -> io::Result<Vec<Entr
     let mut entries = Vec::new();
     let mut budget = READ_BYTES;
     for path in newest_first(&folder(data))? {
-        let mut file = match File::open(path) {
+        let mut file = match File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
-        let inode = metadata.ino();
+        let inode = file_key(&path, &metadata);
         let mut end = metadata.len();
         let mut tail = Vec::<u8>::new();
         while end > 0 {
@@ -320,8 +349,10 @@ mod tests {
         assert_eq!(messages(Level::ERROR), ["broke"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_the_owner_can_read_the_logs() {
+        use std::os::unix::fs::PermissionsExt as _;
         let data = tempfile::tempdir().unwrap();
         fs::create_dir(folder(data.path())).unwrap();
         fs::set_permissions(folder(data.path()), fs::Permissions::from_mode(0o755)).unwrap();

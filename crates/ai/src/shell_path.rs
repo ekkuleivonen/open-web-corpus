@@ -1,57 +1,123 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
+#[cfg(unix)]
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::{Mutex, OnceLock, mpsc};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(unix)]
 const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const PATH_MARKER_START: &str = "__OWC_PATH_START__";
+#[cfg(unix)]
 const PATH_MARKER_END: &str = "__OWC_PATH_END__";
+#[cfg(unix)]
 const MAX_PROBE_BYTES: usize = 256 * 1024;
 
+#[cfg(unix)]
 #[derive(Default)]
 struct PathCacheState {
     generation: u64,
     value: Option<Option<OsString>>,
 }
 
+#[cfg(unix)]
 static CACHED_LOGIN_PATH: OnceLock<Mutex<PathCacheState>> = OnceLock::new();
+#[cfg(unix)]
 static PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[cfg(unix)]
 fn cache() -> &'static Mutex<PathCacheState> {
     CACHED_LOGIN_PATH.get_or_init(|| Mutex::new(PathCacheState::default()))
 }
 
+#[cfg(unix)]
 fn probe_lock() -> &'static Mutex<()> {
     PROBE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
+#[cfg(unix)]
 pub(crate) fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
     meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
+#[cfg(windows)]
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        let ext = ext.to_ascii_lowercase();
+        matches!(ext.as_str(), "exe" | "cmd" | "bat" | "com")
+    })
+}
+
+#[cfg(unix)]
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(path).map_err(|error| format!("creating {}: {error}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("setting permissions on {}: {error}", path.display()))?;
     Ok(())
 }
 
+#[cfg(not(unix))]
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|error| format!("creating {}: {error}", path.display()))
+}
+
+pub(crate) fn private_tempdir(
+    prefix: &str,
+    parent: Option<&Path>,
+) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    match parent {
+        Some(dir) => builder.tempdir_in(dir),
+        None => builder.tempdir(),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_private_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn restrict_private_file(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn run_with_timeout(
     program: &str,
     args: &[&str],
     timeout: Duration,
     stop_marker: Option<&str>,
 ) -> Option<String> {
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -143,6 +209,7 @@ fn run_with_timeout(
     String::from_utf8(buf).ok()
 }
 
+#[cfg(unix)]
 fn shell_capture_command(shell: &str) -> String {
     let base = Path::new(shell)
         .file_name()
@@ -164,6 +231,7 @@ fn shell_capture_command(shell: &str) -> String {
     }
 }
 
+#[cfg(unix)]
 fn extract_marked_path(output: &str) -> Option<OsString> {
     let start = output.find(PATH_MARKER_START)? + PATH_MARKER_START.len();
     let rest = &output[start..];
@@ -178,6 +246,7 @@ fn extract_marked_path(output: &str) -> Option<OsString> {
     Some(OsString::from(value))
 }
 
+#[cfg(unix)]
 fn login_shell_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
     if let Ok(shell) = std::env::var("SHELL") {
@@ -197,6 +266,7 @@ fn login_shell_candidates() -> Vec<String> {
     candidates
 }
 
+#[cfg(unix)]
 fn probe_shell(shell: &str, timeout: Duration) -> Option<OsString> {
     if !is_executable_file(Path::new(shell)) {
         return None;
@@ -206,6 +276,7 @@ fn probe_shell(shell: &str, timeout: Duration) -> Option<OsString> {
     extract_marked_path(&output)
 }
 
+#[cfg(unix)]
 fn probe_login_shell_path() -> Option<OsString> {
     if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
         return None;
@@ -231,6 +302,7 @@ fn probe_login_shell_path() -> Option<OsString> {
     None
 }
 
+#[cfg(unix)]
 fn cached_login_path(force_refresh: bool) -> Option<OsString> {
     if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
         return None;
@@ -261,9 +333,16 @@ fn cached_login_path(force_refresh: bool) -> Option<OsString> {
     probed
 }
 
+#[cfg(not(unix))]
+fn cached_login_path(_force_refresh: bool) -> Option<OsString> {
+    None
+}
+
 fn t3_code_antigravity_dir(home: &Path) -> Option<PathBuf> {
     let os = if cfg!(target_os = "macos") {
         "darwin"
+    } else if cfg!(target_os = "windows") {
+        "win32"
     } else {
         "linux"
     };
@@ -285,10 +364,11 @@ fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/sbin"));
-    } else {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    } else if cfg!(unix) {
         dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
-    dirs.push(PathBuf::from("/usr/local/bin"));
     if let Some(home) = home {
         for rel in [
             ".local/bin",
@@ -298,6 +378,10 @@ fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
             ".gemini/antigravity/bin",
         ] {
             dirs.push(home.join(rel));
+        }
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
         }
         dirs.extend(t3_code_antigravity_dir(home));
     }
@@ -345,7 +429,9 @@ pub(crate) fn effective_path() -> OsString {
     if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
         return inherited.unwrap_or_default();
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     let probed = cached_login_path(false);
     let extras = standard_cli_dirs(home.as_deref());
     merge_paths(inherited.as_deref(), probed.as_deref(), &extras)
@@ -360,12 +446,23 @@ pub(crate) fn find_executable_in_path(name: &str, path_env: &OsStr) -> Option<Pa
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
+        #[cfg(windows)]
+        if Path::new(name).extension().is_none() {
+            for ext in ["exe", "cmd", "bat", "com"] {
+                let with_ext = dir.join(format!("{name}.{ext}"));
+                if is_executable_file(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
     }
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]

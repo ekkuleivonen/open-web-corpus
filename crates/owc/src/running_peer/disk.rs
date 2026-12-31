@@ -107,7 +107,7 @@ pub(super) fn read_list<T: Default>(
             let kept = path.with_extension(format!("damaged-{}", rand::random::<u128>()));
             fs::rename(path, &kept)
                 .with_context(|| format!("cannot set aside {}", path.display()))?;
-            File::open(path.parent().unwrap())?.sync_all()?;
+            owc_store::sync_dir(path.parent().unwrap())?;
             tracing::warn!(%error, file = %kept.display(), "set aside a damaged file");
             Ok((T::default(), 0))
         }
@@ -140,7 +140,7 @@ pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
             .unwrap_or(Path::new("."));
         make_dir(parent)?;
         fs::create_dir_all(dir)?;
-        File::open(parent)?.sync_all()?;
+        owc_store::sync_dir(parent)?;
     }
     Ok(())
 }
@@ -157,7 +157,7 @@ pub(super) fn save(path: &Path, value: &impl Serialize) -> Result<()> {
     }
     let dir = path.parent().unwrap();
     stage(dir, &bytes)?.persist(path)?;
-    File::open(dir)?.sync_all()?;
+    owc_store::sync_dir(dir)?;
     Ok(())
 }
 

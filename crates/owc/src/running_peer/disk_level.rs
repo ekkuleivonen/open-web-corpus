@@ -1,6 +1,5 @@
 use std::fs::{File, Metadata};
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -61,17 +60,67 @@ impl DiskLevel {
 }
 
 #[cfg(target_os = "macos")]
-fn skip_the_cache(file: &File) -> io::Result<()> {
-    Ok(rustix::fs::fcntl_nocache(file, true)?)
+fn open_direct(path: &Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    rustix::fs::fcntl_nocache(&file, true)?;
+    Ok(file)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn skip_the_cache(file: &File) -> io::Result<()> {
-    let flags = rustix::fs::fcntl_getfl(file)?;
-    Ok(rustix::fs::fcntl_setfl(
-        file,
-        flags | rustix::fs::OFlags::DIRECT,
-    )?)
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_direct(path: &Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    let flags = rustix::fs::fcntl_getfl(&file)?;
+    rustix::fs::fcntl_setfl(&file, flags | rustix::fs::OFlags::DIRECT)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_direct(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_NO_BUFFERING)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn read_block_at(file: &File, block: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(block, offset)
+}
+
+#[cfg(windows)]
+fn read_block_at(file: &File, mut block: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !block.is_empty() {
+        let read = file.seek_read(block, offset)?;
+        if read == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        offset += read as u64;
+        block = &mut block[read..];
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_system_id(dir: &Path) -> io::Result<u64> {
+    Ok(rustix::fs::statvfs(dir)?.f_fsid)
+}
+
+#[cfg(windows)]
+fn file_system_id(dir: &Path) -> io::Result<u64> {
+    let canonical = std::fs::canonicalize(dir)?;
+    let prefix = canonical
+        .components()
+        .next()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let hash = blake3::hash(prefix.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&hash.as_bytes()[..8]);
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn old_blocks(meta: &Metadata) -> u64 {
@@ -124,16 +173,15 @@ impl OldFiles {
         let started = Instant::now();
         for _ in 0..READS {
             let (path, at) = self.place(rand::rng().random_range(0..self.blocks));
-            let file = match File::open(path) {
+            let file = match open_direct(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 file => file?,
             };
             if at >= old_blocks(&file.metadata()?) {
                 continue;
             }
-            skip_the_cache(&file)?;
             let asked = Instant::now();
-            file.read_exact_at(block, at * BLOCK as u64)?;
+            read_block_at(&file, block, at * BLOCK as u64)?;
             total += asked.elapsed();
             reads += 1;
             if started.elapsed() >= LONGEST {
@@ -182,7 +230,7 @@ impl RunningPeer {
         let mut level = *self.disk_level.lock().unwrap();
         let dir = self.dir.clone();
         let search = move || -> io::Result<_> {
-            let file_system = rustix::fs::statvfs(&dir)?.f_fsid;
+            let file_system = file_system_id(&dir)?;
             let due = level.due(file_system, day);
             Ok(due.then(|| (file_system, OldFiles::find(&dir))))
         };

@@ -126,7 +126,7 @@ impl Contacts {
         serde_json::to_writer(&file, &updated)?;
         file.as_file().sync_all()?;
         file.persist(dir.join(FILE))?;
-        File::open(dir)?.sync_all()?;
+        owc_store::sync_dir(dir)?;
         *self = updated;
         Ok(())
     }

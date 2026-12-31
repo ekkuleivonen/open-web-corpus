@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -866,7 +866,7 @@ async fn adopt_same_network_source(
             continue;
         }
         if let Some(parent) = item.path.parent() {
-            let _ = File::open(parent).and_then(|dir| dir.sync_all());
+            let _ = owc_store::sync_dir(parent);
         }
         manifests[idx].1.imported_captures = manifests[idx]
             .1
@@ -997,7 +997,7 @@ async fn import_different_network_source(
                         continue;
                     }
                     if let Some(parent) = chunk.path.parent() {
-                        let _ = File::open(parent).and_then(|dir| dir.sync_all());
+                        let _ = owc_store::sync_dir(parent);
                     }
                     *bytes_remaining = bytes_remaining.saturating_sub(chunk.size);
                     let (dir, manifest) = &manifests[idx];
@@ -1154,7 +1154,7 @@ pub(crate) async fn run(
             break;
         }
         if let Some(parent) = dir.parent() {
-            let _ = File::open(parent).and_then(|d| d.sync_all());
+            let _ = owc_store::sync_dir(parent);
         }
     }
 

@@ -761,7 +761,7 @@ impl Store {
     }
 
     pub fn mend(&mut self, path: &Path, good: &Path) -> io::Result<()> {
-        File::open(good)?.sync_all()?;
+        File::options().write(true).open(good)?.sync_all()?;
         fs::rename(good, path)?;
         sync_dir(path.parent().unwrap())?;
         self.report_intact(path);
@@ -2112,6 +2112,7 @@ impl SegmentCheck {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[cfg(unix)]
 #[test]
 fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let dir = crate::test_peer::folder().unwrap();

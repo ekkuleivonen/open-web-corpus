@@ -86,7 +86,7 @@ fn delete_folder(data: &Path, peer: &Path) -> Result<(), String> {
             .prefix(STAGE_PREFIX)
             .tempdir_in(data)?;
         fs::rename(peer, trash.path().join("peer"))?;
-        File::open(data)?.sync_all()?;
+        owc_store::sync_dir(data)?;
         trash.close()
     };
     finish().map_err(|e| format!("Could not finish deleting the peer. {e}"))
@@ -111,11 +111,9 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
         let previous = peer.join(owc::moving::PREVIOUS_DIR);
         if previous.try_exists().map_err(|e| e.to_string())? {
             fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
-            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
+            let _ = owc_store::sync_dir(&peer);
         }
-        File::open(data)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| e.to_string())?;
+        owc_store::sync_dir(data).map_err(|e| e.to_string())?;
         return Ok(true);
     }
     if peer_exists && !peer.is_symlink() {
@@ -123,10 +121,8 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
         if !staged_exists && previous.try_exists().map_err(|e| e.to_string())? {
             let _ = owc::moving::remove_manifest(&peer);
             fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
-            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
-            File::open(data)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| e.to_string())?;
+            let _ = owc_store::sync_dir(&peer);
+            owc_store::sync_dir(data).map_err(|e| e.to_string())?;
             return Ok(true);
         }
         let _ = owc::moving::remove_manifest(&peer);
@@ -587,9 +583,7 @@ pub async fn install(
         }
         return Err(format!("{error}. Nothing was deleted"));
     }
-    File::open(data)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| format!("check `owc status` before continuing: {e}"))?;
+    owc_store::sync_dir(data).map_err(|e| format!("check `owc status` before continuing: {e}"))?;
     if set_aside {
         let peer = stage.map(TempDir::keep).filter(|_| replacing);
         return keep_older(data, trash.keep(), peer).map(|_| announced);

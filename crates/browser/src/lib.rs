@@ -25,6 +25,9 @@ pub use render::{BrowserRunner, RenderPolicy, RenderedPage};
 
 const PIN: &str = include_str!("../pin.txt");
 const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases/download";
+#[cfg(windows)]
+const EXECUTABLE: &str = "chrome-headless-shell.exe";
+#[cfg(not(windows))]
 const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
 const ALLOW_NO_SANDBOX: &str = ".allow-no-sandbox";
@@ -250,9 +253,7 @@ impl Browsers {
 
     pub fn installed(&self) -> bool {
         let folder = self.folder();
-        let runs = std::fs::metadata(folder.join(EXECUTABLE)).is_ok_and(|meta| {
-            std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
-        });
+        let runs = is_executable(&folder.join(EXECUTABLE));
         runs && self.listed().is_some_and(|files| {
             files.iter().all(|(size, _, path)| {
                 std::fs::symlink_metadata(folder.join(path))
@@ -702,6 +703,19 @@ fn check_address_policy(pages: &[String]) -> AddressPolicy {
     }
 }
 
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        meta.is_file() && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
+    })
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+#[cfg(unix)]
 pub fn sweep_profiles(profiles: &Path) {
     let Ok(entries) = std::fs::read_dir(profiles) else {
         return;
@@ -742,6 +756,9 @@ pub fn sweep_profiles(profiles: &Path) {
     }
 }
 
+#[cfg(not(unix))]
+pub fn sweep_profiles(_profiles: &Path) {}
+
 #[derive(Clone, Copy)]
 enum InstallMode {
     IfMissing,
@@ -769,14 +786,14 @@ fn open(path: &Path) -> Result<File> {
 
 fn try_flock(path: &Path, kind: Lock) -> Result<Option<File>> {
     let file = open(path)?;
-    let operation = match kind {
-        Lock::Shared => rustix::fs::FlockOperation::NonBlockingLockShared,
-        Lock::Exclusive => rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    let locked = match kind {
+        Lock::Shared => file.try_lock_shared(),
+        Lock::Exclusive => file.try_lock(),
     };
-    match rustix::fs::flock(&file, operation) {
+    match locked {
         Ok(()) => Ok(Some(file)),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
@@ -828,6 +845,7 @@ fn manifest(sum: &str, folder: &Path) -> Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     rustix::process::Pid::from_raw(pid as i32).is_some_and(|pid| {
         !matches!(
@@ -851,6 +869,7 @@ fn fonts_conf(folder: &Path, profile: &Path) -> String {
     )
 }
 
+#[cfg(unix)]
 fn using(profile: &Path) -> Vec<u32> {
     let wanted = format!("--user-data-dir={}", profile.to_string_lossy());
     let processes: Vec<(u32, String)> = if cfg!(target_os = "linux") {
@@ -894,6 +913,7 @@ fn using(profile: &Path) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(any(unix, test))]
 fn names(command: &str, argument: &str) -> bool {
     command.match_indices(argument).any(|(at, _)| {
         let before = command[..at].chars().next_back();
@@ -1146,6 +1166,7 @@ fn blank(png: &[u8]) -> Result<bool> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_browser_receives_the_proxy_routing_and_drawing_limits() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;

@@ -1,9 +1,17 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::Path;
 
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+pub use owc_keys::sync_dir;
+
+#[cfg(unix)]
+pub(crate) fn file_id(meta: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(meta)
+}
+
+#[cfg(windows)]
+pub(crate) fn file_id(meta: &fs::Metadata) -> u64 {
+    std::os::windows::fs::MetadataExt::creation_time(meta)
 }
 
 pub fn make_dirs(dir: &Path) -> io::Result<()> {
@@ -34,9 +42,21 @@ impl Stamp {
         Ok(Self::of(&meta))
     }
 
+    #[cfg(unix)]
     pub(crate) fn of(meta: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self(meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn of(meta: &fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self(
+            meta.creation_time(),
+            meta.last_write_time() as i64,
+            0,
+            meta.file_size(),
+        )
     }
 
     pub fn size(&self) -> u64 {

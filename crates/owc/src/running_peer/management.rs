@@ -203,8 +203,7 @@ impl ProtocolHandler for Management {
 }
 
 fn computer_name() -> String {
-    let system = rustix::system::uname();
-    let name = system.nodename().to_string_lossy();
+    let name = sysinfo::System::host_name().unwrap_or_default();
     let name = name.strip_suffix(".local").unwrap_or(&name);
     let profile = Profile {
         name: name.to_owned(),

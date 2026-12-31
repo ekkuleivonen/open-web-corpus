@@ -1,8 +1,11 @@
 use std::path::Path;
 
+#[cfg(unix)]
 use rustix::process::{Resource, getrlimit};
 #[cfg(target_os = "linux")]
 use sysinfo::CGroupLimits;
+#[cfg(not(unix))]
+use sysinfo::Disks;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub fn idle_cpu() -> Option<u64> {
@@ -86,6 +89,7 @@ pub fn memory() -> Option<Memory> {
         available = available.min(free);
         total = total.min(group_total);
     }
+    #[cfg(unix)]
     if let Some(limit) = getrlimit(Resource::As).current {
         total = total.min(limit);
         available = available.min(limit.saturating_sub(process?.virtual_memory()));
@@ -93,10 +97,41 @@ pub fn memory() -> Option<Memory> {
     Some(Memory { available, total })
 }
 
+#[cfg(not(unix))]
+fn disk_spaces(dir: &Path) -> Option<(u64, u64)> {
+    let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let text = resolved.to_string_lossy();
+    let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let target = Path::new(stripped);
+    let disks = Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|disk| target.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().as_os_str().len())
+        .map(|disk| (disk.available_space(), disk.total_space()))
+}
+
+#[cfg(unix)]
 pub fn disk(dir: &Path) -> Option<u64> {
     rustix::fs::statvfs(dir)
         .ok()
         .map(|v| v.f_bavail.saturating_mul(v.f_frsize))
+}
+
+#[cfg(not(unix))]
+pub fn disk(dir: &Path) -> Option<u64> {
+    disk_spaces(dir).map(|(available, _)| available)
+}
+
+#[cfg(unix)]
+pub fn disk_total(dir: &Path) -> Option<u64> {
+    let v = rustix::fs::statvfs(dir).ok()?;
+    v.f_blocks.checked_mul(v.f_frsize)
+}
+
+#[cfg(not(unix))]
+pub fn disk_total(dir: &Path) -> Option<u64> {
+    disk_spaces(dir).map(|(_, total)| total)
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -1154,36 +1154,35 @@ impl Start {
                     let _ = owc::moving::remove_manifest(&folder);
                     return Err(format!("could not keep previous staged move: {error}"));
                 }
-                let _ = File::open(&folder).and_then(|dir| dir.sync_all());
-                let _ = File::open(data).and_then(|dir| dir.sync_all());
+                let _ = owc_store::sync_dir(&folder);
+                let _ = owc_store::sync_dir(data);
             }
             let stage_path = stage.keep();
             if let Err(error) = renameat_with(CWD, &folder, CWD, &staged, RenameFlags::NOREPLACE) {
                 if staged_exists {
                     let _ = fs::rename(&previous, &staged);
-                    let _ = File::open(&folder).and_then(|dir| dir.sync_all());
+                    let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);
                 let _ = fs::remove_dir_all(&stage_path);
-                let _ = File::open(data).and_then(|dir| dir.sync_all());
+                let _ = owc_store::sync_dir(data);
                 return Err(format!("could not stage solo peer: {error}"));
             }
-            let _ = File::open(data).and_then(|dir| dir.sync_all());
+            let _ = owc_store::sync_dir(data);
             if let Err(error) =
                 renameat_with(CWD, &stage_path, CWD, &folder, RenameFlags::NOREPLACE)
             {
                 let _ = fs::rename(&staged, &folder);
                 if staged_exists {
                     let _ = fs::rename(&previous, &staged);
-                    let _ = File::open(&folder).and_then(|dir| dir.sync_all());
+                    let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);
                 let _ = fs::remove_dir_all(&stage_path);
-                let _ = File::open(data).and_then(|dir| dir.sync_all());
+                let _ = owc_store::sync_dir(data);
                 return Err(format!("could not install joined peer: {error}"));
             }
-            File::open(data)
-                .and_then(|dir| dir.sync_all())
+            owc_store::sync_dir(data)
                 .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
             drop(setup_lock);
             super::computers::finish_handover(handover, true, false);
