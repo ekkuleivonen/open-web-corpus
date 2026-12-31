@@ -429,7 +429,7 @@ pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) 
     format_harness_error(&text, harness_id)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

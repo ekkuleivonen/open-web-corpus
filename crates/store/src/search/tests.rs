@@ -109,10 +109,11 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.to_string_lossy().ends_with(ends) {
-                use std::os::unix::fs::FileExt;
-                let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+                use std::io::{Seek, SeekFrom, Write};
+                let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
                 let length = file.metadata().unwrap().len() as usize;
-                file.write_all_at(&vec![0xff; length], 0).unwrap();
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(&vec![0xff; length]).unwrap();
             }
         }
         let search = Search::parse("words").unwrap();

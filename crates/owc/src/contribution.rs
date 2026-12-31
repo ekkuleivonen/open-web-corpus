@@ -251,8 +251,7 @@ fn round_storage(bytes: u64) -> u64 {
 }
 
 fn disk_size(dir: &Path) -> Option<u64> {
-    let v = rustix::fs::statvfs(dir).ok()?;
-    v.f_blocks.checked_mul(v.f_frsize)
+    resources::disk_total(dir)
 }
 
 pub(crate) struct Capacity {

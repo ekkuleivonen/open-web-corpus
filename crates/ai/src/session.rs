@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -381,10 +379,7 @@ impl AgentSession {
         let data_dir = absolute_path(&config.data_dir)?;
         let agents_dir = data_dir.join("agents");
         ensure_private_dir(&agents_dir)?;
-        let workspace_temp = tempfile::Builder::new()
-            .prefix("session-")
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(&agents_dir)
+        let workspace_temp = crate::shell_path::private_tempdir("session-", Some(&agents_dir))
             .map_err(|error| format!("creating private session workspace: {error}"))?;
         let workspace_dir = workspace_temp.path().to_path_buf();
 

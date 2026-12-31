@@ -757,6 +757,7 @@ async fn image_and_font_resources_are_blocked_before_reaching_origin() {
     assert_eq!(server.hit_count("/blocked.woff2").await, 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn warm_browser_recovers_after_child_process_is_killed() {
     let counter = Arc::new(AtomicUsize::new(0));

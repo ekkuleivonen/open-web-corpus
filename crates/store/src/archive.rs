@@ -618,7 +618,7 @@ impl Records {
             source: None,
             end,
             cursor: Cursor {
-                file: std::os::unix::fs::MetadataExt::ino(&meta),
+                file: crate::disk::file_id(&meta),
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),

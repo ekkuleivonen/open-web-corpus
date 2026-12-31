@@ -392,6 +392,7 @@ fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
 
 #[test]
 fn sealing_renames_the_same_archive_and_does_not_change_a_snapshot() {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -400,10 +401,12 @@ fn sealing_renames_the_same_archive_and_does_not_change_a_snapshot() {
     let before = store.captures(&segment()).unwrap();
     record_pages(&mut store, &[("/c", 2)]);
     let open = open_warc(dir.path()).unwrap();
+    #[cfg(unix)]
     let original = fs::metadata(&open).unwrap();
     let bytes = fs::read(&open).unwrap();
     let sealed = store.seal().unwrap().unwrap();
     assert!(!open.exists());
+    #[cfg(unix)]
     assert_eq!(fs::metadata(&sealed).unwrap().ino(), original.ino());
     assert_eq!(fs::read(sealed).unwrap(), bytes);
     record_pages(&mut store, &[("/d", 2)]);
@@ -577,6 +580,7 @@ fn a_missing_chunk_before_an_open_file_pauses_the_site() {
     assert_eq!(files(dir.path(), "open-").len(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
     use std::os::unix::fs::PermissionsExt;

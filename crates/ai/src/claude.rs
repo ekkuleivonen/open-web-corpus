@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -21,6 +20,7 @@ use crate::session::{
     CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
     extract_json_text,
 };
+use crate::shell_path::{private_tempdir, restrict_private_file};
 use crate::stdio::{collect_exit_error, spawn_stderr_tail, spawn_stdin_writer};
 
 pub(crate) const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,10 +38,7 @@ fn write_session_files(
     mcp_servers: &[McpServerSpec],
     instructions: &str,
 ) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
-    let dir = tempfile::Builder::new()
-        .prefix("owc-claude-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()
+    let dir = private_tempdir("owc-claude-", None)
         .map_err(|error| format!("creating temporary Claude config directory: {error}"))?;
 
     let mcp_path = dir.path().join("mcp.json");
@@ -59,13 +56,12 @@ fn write_session_files(
     let bytes =
         serde_json::to_vec(&config).map_err(|error| format!("serialising MCP config: {error}"))?;
     fs::write(&mcp_path, bytes).map_err(|error| format!("writing MCP config: {error}"))?;
-    fs::set_permissions(&mcp_path, Permissions::from_mode(0o600))
-        .map_err(|error| format!("securing MCP config: {error}"))?;
+    restrict_private_file(&mcp_path).map_err(|error| format!("securing MCP config: {error}"))?;
 
     let prompt_path = dir.path().join("instructions.txt");
     fs::write(&prompt_path, instructions.as_bytes())
         .map_err(|error| format!("writing instructions file: {error}"))?;
-    fs::set_permissions(&prompt_path, Permissions::from_mode(0o600))
+    restrict_private_file(&prompt_path)
         .map_err(|error| format!("securing instructions file: {error}"))?;
 
     Ok((dir, mcp_path, prompt_path))
@@ -697,8 +693,10 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
     let _ = events_tx.send(SessionEvent::Closed);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     use super::*;
