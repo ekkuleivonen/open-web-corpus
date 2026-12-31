@@ -913,6 +913,7 @@ fn using(profile: &Path) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(any(unix, test))]
 fn names(command: &str, argument: &str) -> bool {
     command.match_indices(argument).any(|(at, _)| {
         let before = command[..at].chars().next_back();
