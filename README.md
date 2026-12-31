@@ -2,7 +2,7 @@
 
 [Open Web Corpus](https://openwebcorpus.org) is open-source software for collecting public web pages, keeping their history and asking questions across many pages at once—with SQL, the desktop browser or an AI agent.
 
-The goal is one global network everyone can join. It is still early: right now you start in [solo mode](docs/glossary.md) on your own computer with your own pages, and can [add your own computers](docs/running-a-peer.md#add-my-computer) or [invite people you trust](docs/running-a-peer.md#invite-another-person) into a shared network.
+The goal is one global network everyone can join. It is still early: right now you start in [solo mode](docs/glossary.md) on your own computer with your own pages, and can [add your own computers](docs/running-a-peer.md#add-my-computer), [invite people you trust](docs/running-a-peer.md#invite-another-person) into a shared network, or [request an invitation to the early test network](https://github.com/ekkuleivonen/open-web-corpus/discussions/606).
 
 ## What it does
 
@@ -35,6 +35,8 @@ curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 Both installers put `owc` in `~/.local/bin` and add it to your `PATH` if needed. Run the same command again to upgrade, or pass `--uninstall` (`| sh -s -- --uninstall`) to remove it.
 
 Follow **[Getting started](docs/getting-started.md)** to collect your first pages and run your first queries in the desktop app or from the command line. Use the [SQL reference](docs/schema.md) to explore the tables, compare versions and check coverage. Queries are read-only and subject to [memory, time and answer limits](docs/schema.md#query-limits).
+
+Want to try a multi-peer network? We’re running a small, disposable early test network—drop a quick note with your computer and OS in [Discussion #606](https://github.com/ekkuleivonen/open-web-corpus/discussions/606) and we’ll send you an invitation.
 
 ## Why share the work?
 
