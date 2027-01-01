@@ -301,7 +301,7 @@ async fn windows_desktop_update_replaces_locked_owc_exe_and_desktop_exe_from_zip
     fs::copy(&old_owc, install_dir.join("owc.exe")).unwrap();
     fs::copy(&old_owc, install_dir.join("owc-desktop.exe")).unwrap();
 
-    let mut holder = Command::new(install_dir.join("owc.exe"))
+    let mut owc_holder = Command::new(install_dir.join("owc.exe"))
         .arg("--hold")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -309,14 +309,24 @@ async fn windows_desktop_update_replaces_locked_owc_exe_and_desktop_exe_from_zip
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut line = [0u8; 7];
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        holder.stdout.as_mut().unwrap().read_exact(&mut line),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let mut desktop_holder = Command::new(install_dir.join("owc-desktop.exe"))
+        .arg("--hold")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    for holder in [&mut owc_holder, &mut desktop_holder] {
+        let mut line = [0u8; 7];
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            holder.stdout.as_mut().unwrap().read_exact(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
 
     let target = owc_update::current_target().unwrap();
     let archive_name = owc_update::desktop_archive_name(target);
@@ -375,7 +385,21 @@ async fn windows_desktop_update_replaces_locked_owc_exe_and_desktop_exe_from_zip
         "MIT License\n"
     );
 
-    let _ = holder.kill().await;
-    let _ = holder.wait().await;
+    for holder in [&mut owc_holder, &mut desktop_holder] {
+        let _ = holder.kill().await;
+        let _ = holder.wait().await;
+    }
+    owc_update::cleanup_install_dir(&relaunch);
+    let leftovers: Vec<_> = fs::read_dir(&install_dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".owc-update-"))
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "leftover update files: {leftovers:?}");
     server.abort();
 }

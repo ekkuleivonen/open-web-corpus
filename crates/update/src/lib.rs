@@ -709,6 +709,12 @@ fn same_as_current_exe(path: &Path) -> bool {
     current == target
 }
 
+pub fn cleanup_install_dir(exe_path: &Path) {
+    if let Some(dir) = canonical_install_path(exe_path).parent() {
+        cleanup_old_update_files(dir);
+    }
+}
+
 fn cleanup_old_update_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -744,16 +750,17 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(not(windows))]
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
 fn unique_prefixed_path(dir: &Path, prefix: &str, stem: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     dir.join(format!("{prefix}{stem}-{}-{nanos}.old", std::process::id()))
-}
-
-fn unique_old_path(dir: &Path, stem: &str) -> PathBuf {
-    unique_prefixed_path(dir, WINDOWS_OLD_PREFIX, stem)
 }
 
 fn stage_temp_copy(staged: &Path, parent: &Path) -> Result<tempfile::NamedTempFile> {
@@ -799,7 +806,7 @@ fn replace_file_in_place(staged: &Path, dest: &Path) -> Result<()> {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("bin");
-        let aside = unique_old_path(parent, stem);
+        let aside = unique_prefixed_path(parent, WINDOWS_OLD_PREFIX, stem);
         rename_with_retry(dest, &aside)
             .with_context(|| format!("cannot move current {} aside", dest.display()))?;
         if let Err(persist_err) = err.file.persist(dest) {
@@ -1066,11 +1073,54 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn swap_staged_binary(
+    temp: tempfile::NamedTempFile,
+    dest: &Path,
+    install_dir: &Path,
+    stem: &str,
+) -> Result<Option<PathBuf>> {
+    let backup = if dest.exists() {
+        let aside = unique_prefixed_path(install_dir, WINDOWS_BACKUP_PREFIX, stem);
+        rename_with_retry(dest, &aside)
+            .with_context(|| format!("could not move current {} aside", dest.display()))?;
+        Some(aside)
+    } else {
+        None
+    };
+    if let Err(error) = temp.persist(dest) {
+        if let Some(aside) = &backup {
+            let _ = rename_with_retry(aside, dest);
+        }
+        return Err(error.error).with_context(|| format!("could not install {}", dest.display()));
+    }
+    Ok(backup)
+}
+
+fn rollback_binary(dest: &Path, backup: &Path, install_dir: &Path, stem: &str) {
+    let trash = unique_prefixed_path(install_dir, WINDOWS_OLD_PREFIX, stem);
+    if rename_with_retry(dest, &trash).is_ok() {
+        let _ = rename_with_retry(backup, dest);
+        let _ = fs::remove_file(&trash);
+    }
+}
+
 fn install_windows_desktop(
     staged: &StagedDesktop,
     install_dir: &Path,
     exe_name: &str,
 ) -> Result<PathBuf> {
+    install_windows_desktop_with(staged, install_dir, exe_name, swap_staged_binary)
+}
+
+fn install_windows_desktop_with<F>(
+    staged: &StagedDesktop,
+    install_dir: &Path,
+    exe_name: &str,
+    swap_desktop: F,
+) -> Result<PathBuf>
+where
+    F: FnOnce(tempfile::NamedTempFile, &Path, &Path, &str) -> Result<Option<PathBuf>>,
+{
     cleanup_old_update_files(install_dir);
     let staged_owc = staged.payload_dir.join("owc.exe");
     let staged_desktop = staged.payload_dir.join("owc-desktop.exe");
@@ -1081,52 +1131,19 @@ fn install_windows_desktop(
 
     let dest_owc = install_dir.join("owc.exe");
     let dest_desktop = install_dir.join(exe_name);
-    let owc_backup = if dest_owc.exists() {
-        let aside = unique_prefixed_path(install_dir, WINDOWS_BACKUP_PREFIX, "owc");
-        #[cfg(windows)]
-        rename_with_retry(&dest_owc, &aside)
-            .with_context(|| format!("could not move current {} aside", dest_owc.display()))?;
-        #[cfg(not(windows))]
-        fs::rename(&dest_owc, &aside)
-            .with_context(|| format!("could not move current {} aside", dest_owc.display()))?;
-        Some(aside)
-    } else {
-        None
-    };
+    ensure!(
+        !dest_owc.is_dir(),
+        "cannot replace directory {}",
+        dest_owc.display()
+    );
+    ensure!(
+        !dest_desktop.is_dir(),
+        "cannot replace directory {}",
+        dest_desktop.display()
+    );
 
-    let temp_owc = match stage_temp_copy(&staged_owc, install_dir) {
-        Ok(temp) => temp,
-        Err(error) => {
-            if let Some(backup) = &owc_backup {
-                let _ = fs::rename(backup, &dest_owc);
-            }
-            return Err(error);
-        }
-    };
-    if let Err(error) = temp_owc.persist(&dest_owc) {
-        if let Some(backup) = &owc_backup {
-            let _ = fs::rename(backup, &dest_owc);
-        }
-        return Err(error.error)
-            .with_context(|| format!("could not install {}", dest_owc.display()));
-    }
-
-    let desktop_result = if same_as_current_exe(&dest_desktop) {
-        self_replace::self_replace(&staged_desktop)
-            .with_context(|| format!("could not replace running {}", dest_desktop.display()))
-    } else {
-        replace_file_in_place(&staged_desktop, &dest_desktop)
-    };
-    if let Err(error) = desktop_result {
-        if let Some(backup) = &owc_backup {
-            let rollback_trash = unique_old_path(install_dir, "owc-rollback");
-            if fs::rename(&dest_owc, &rollback_trash).is_ok() {
-                let _ = fs::rename(backup, &dest_owc);
-                let _ = fs::remove_file(&rollback_trash);
-            }
-        }
-        return Err(error);
-    }
+    let temp_owc = stage_temp_copy(&staged_owc, install_dir)?;
+    let temp_desktop = stage_temp_copy(&staged_desktop, install_dir)?;
 
     for entry in fs::read_dir(&staged.payload_dir)? {
         let entry = entry?;
@@ -1144,7 +1161,22 @@ fn install_windows_desktop(
         }
     }
 
+    let owc_backup = swap_staged_binary(temp_owc, &dest_owc, install_dir, "owc")?;
+
+    let desktop_backup = match swap_desktop(temp_desktop, &dest_desktop, install_dir, "desktop") {
+        Ok(backup) => backup,
+        Err(error) => {
+            if let Some(backup) = &owc_backup {
+                rollback_binary(&dest_owc, backup, install_dir, "owc-rollback");
+            }
+            return Err(error);
+        }
+    };
+
     if let Some(backup) = owc_backup {
+        let _ = fs::remove_file(backup);
+    }
+    if let Some(backup) = desktop_backup {
         let _ = fs::remove_file(backup);
     }
     Ok(dest_desktop)
@@ -1771,10 +1803,26 @@ mod tests {
         assert_eq!(fs::read(install_dir.join("LICENSE")).unwrap(), b"MIT\n");
 
         fs::write(install_dir.join("owc.exe"), b"keep-owc").unwrap();
+        fs::write(install_dir.join("owc-desktop.exe"), b"keep-desktop").unwrap();
+        let err =
+            install_windows_desktop_with(&staged, &install_dir, "owc-desktop.exe", |_, _, _, _| {
+                bail!("simulated desktop swap failure")
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("simulated desktop swap failure"));
+        assert_eq!(fs::read(install_dir.join("owc.exe")).unwrap(), b"keep-owc");
+        assert_eq!(
+            fs::read(install_dir.join("owc-desktop.exe")).unwrap(),
+            b"keep-desktop"
+        );
+
         fs::remove_file(install_dir.join("owc-desktop.exe")).unwrap();
         fs::create_dir(install_dir.join("owc-desktop.exe")).unwrap();
         let err = install_staged_desktop(&staged, &target).unwrap_err();
-        assert!(!err.to_string().is_empty());
+        assert!(
+            err.to_string().contains("cannot replace directory"),
+            "{err}"
+        );
         assert_eq!(fs::read(install_dir.join("owc.exe")).unwrap(), b"keep-owc");
     }
 
