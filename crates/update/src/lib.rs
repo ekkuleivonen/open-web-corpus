@@ -756,6 +756,11 @@ fn stage_temp_copy(staged: &Path, parent: &Path) -> Result<tempfile::NamedTempFi
 }
 
 fn replace_file_in_place(staged: &Path, dest: &Path) -> Result<()> {
+    ensure!(
+        !dest.is_dir(),
+        "cannot replace directory {}",
+        dest.display()
+    );
     let parent = dest
         .parent()
         .ok_or_else(|| anyhow!("cannot determine parent directory for {}", dest.display()))?;
