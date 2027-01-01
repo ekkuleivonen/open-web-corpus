@@ -165,6 +165,7 @@ impl EndpointHooks for Dials {
 #[tokio::test(start_paused = true)]
 async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_inviter() {
     use iroh_tickets::endpoint::EndpointTicket;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
@@ -186,6 +187,7 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
         contacts.remember(dir, vec![peer.clone()], &fleets).unwrap();
     }
     let file = dir.join("iroh-contacts.json");
+    #[cfg(unix)]
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["recent"].as_array().unwrap().len(), 4);

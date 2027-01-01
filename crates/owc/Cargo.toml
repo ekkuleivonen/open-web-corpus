@@ -15,7 +15,6 @@ anstream = "1.0.1"
 anstyle = "1.0.15"
 comfy-table = { version = "8.0.1", default-features = false }
 inquire = "0.9"
-rustix = { version = "1", features = ["fs", "termios", "time"] }
 textwrap = { version = "0.16", features = ["terminal_size"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
@@ -62,6 +61,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io
 url = "2.5.9"
 zeroize = "1"
 tracing = "0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "termios", "time"] }
 
 [dev-dependencies]
 flate2 = "1.1.11"

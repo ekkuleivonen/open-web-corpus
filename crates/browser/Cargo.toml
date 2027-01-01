@@ -23,8 +23,11 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 tar = "0.4"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "process", "sync", "time"] }
 url = "2.5.9"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop"] }

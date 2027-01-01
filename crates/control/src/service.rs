@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
 use nix::unistd::{Uid, User};
 
 use crate::data::is_default_data_dir;
@@ -13,6 +15,10 @@ use crate::data::is_default_data_dir;
 pub const SYSTEMD_SERVICE_NAME: &str = "owc.service";
 pub const LAUNCHD_LABEL: &str = "org.openwebcorpus.owc";
 pub const LAUNCHD_PLIST_NAME: &str = "org.openwebcorpus.owc.plist";
+pub const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+pub const WINDOWS_RUN_VALUE: &str = "OpenWebCorpus";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const FORWARDED_ENV_VARS: &[&str] = &[
     "OWC_BROWSER_HOME",
@@ -32,6 +38,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub enum Platform {
     Linux,
     Macos,
+    Windows,
     Unsupported,
 }
 
@@ -40,6 +47,7 @@ impl Platform {
         match std::env::consts::OS {
             "linux" => Self::Linux,
             "macos" => Self::Macos,
+            "windows" => Self::Windows,
             _ => Self::Unsupported,
         }
     }
@@ -49,6 +57,7 @@ impl Platform {
 pub enum StartOutcome {
     NotDefaultDataDir,
     Managed { notice: Option<String> },
+    Registered,
     Fallback { notice: String },
 }
 
@@ -90,23 +99,47 @@ fn collect_forwarded_env() -> BTreeMap<String, String> {
 
 impl ServiceEnv {
     pub fn from_env() -> Self {
-        let home = std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let current_uid = Uid::current();
-        let account = User::from_uid(current_uid).ok().flatten();
-        let mut uid = current_uid.as_raw();
-        let mut username = account
-            .as_ref()
-            .map(|u| u.name.clone())
-            .or_else(|| std::env::var("USER").ok().filter(|v| !v.is_empty()));
-        let mut allow_real_manager = match (&home, &account) {
-            (Some(home), Some(user)) => same_dir(home, &user.dir),
-            (Some(_), None) => true,
-            (None, _) => false,
+        #[cfg(unix)]
+        let (home, xdg_config_home, mut uid, mut username, mut allow_real_manager) = {
+            let home = std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let current_uid = Uid::current();
+            let account = User::from_uid(current_uid).ok().flatten();
+            let uid = current_uid.as_raw();
+            let username = account
+                .as_ref()
+                .map(|u| u.name.clone())
+                .or_else(|| std::env::var("USER").ok().filter(|v| !v.is_empty()));
+            let allow_real_manager = match (&home, &account) {
+                (Some(home), Some(user)) => same_dir(home, &user.dir),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            (home, xdg_config_home, uid, username, allow_real_manager)
+        };
+        #[cfg(not(unix))]
+        let (home, xdg_config_home, mut uid, mut username, mut allow_real_manager) = {
+            let profile_local = std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(|dir| PathBuf::from(dir).join("AppData").join("Local"));
+            let home = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| profile_local.clone());
+            let username = std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .ok()
+                .filter(|v| !v.is_empty());
+            let allow_real_manager = match (&home, &profile_local) {
+                (Some(home), Some(expected)) => same_dir(home, expected),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            (home, None, 0u32, username, allow_real_manager)
         };
         let mut platform = Platform::current();
         let mut unit_dir_override = None;
@@ -119,11 +152,13 @@ impl ServiceEnv {
             }
             if let Some(dir) = std::env::var_os("OWC_TEST_SERVICE_BIN").filter(|v| !v.is_empty()) {
                 bin_dir_override = Some(PathBuf::from(dir));
+                allow_real_manager = true;
             }
             if let Ok(os) = std::env::var("OWC_TEST_SERVICE_OS") {
                 platform = match os.trim() {
                     "linux" => Platform::Linux,
                     "macos" => Platform::Macos,
+                    "windows" => Platform::Windows,
                     "none" => Platform::Unsupported,
                     _ => platform,
                 };
@@ -179,7 +214,7 @@ impl ServiceEnv {
                 .home
                 .as_ref()
                 .map(|home| home.join("Library/LaunchAgents")),
-            Platform::Unsupported => None,
+            Platform::Windows | Platform::Unsupported => None,
         }
     }
 
@@ -188,7 +223,7 @@ impl ServiceEnv {
         match self.platform {
             Platform::Linux => Some(dir.join(SYSTEMD_SERVICE_NAME)),
             Platform::Macos => Some(dir.join(LAUNCHD_PLIST_NAME)),
-            Platform::Unsupported => None,
+            Platform::Windows | Platform::Unsupported => None,
         }
     }
 
@@ -200,10 +235,14 @@ impl ServiceEnv {
     }
 
     fn run_tool(&self, name: &str, args: &[&str]) -> io::Result<Output> {
-        Command::new(self.tool(name))
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
+        let mut command = Command::new(self.tool(name));
+        command.args(args).stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command.output()
     }
 
     fn systemd_available(&self) -> bool {
@@ -276,10 +315,62 @@ impl ServiceEnv {
         match self.platform {
             Platform::Linux => self.start_systemd(exe, log_path),
             Platform::Macos => self.start_launchd(exe, log_path),
+            Platform::Windows => self.start_windows(exe),
             Platform::Unsupported => Ok(StartOutcome::Fallback {
                 notice: "Automatic startup after a reboot is not supported on this system, so this peer will not start by itself after a reboot.".to_owned(),
             }),
         }
+    }
+
+    fn windows_run_entry(&self) -> Option<String> {
+        let output = self
+            .run_tool("reg", &["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_windows_reg_query(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn start_windows(&self, exe: &Path) -> Result<StartOutcome, String> {
+        let command = render_windows_run_command(exe);
+        let ok = self
+            .run_tool(
+                "reg",
+                &[
+                    "add",
+                    WINDOWS_RUN_KEY,
+                    "/v",
+                    WINDOWS_RUN_VALUE,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &command,
+                    "/f",
+                ],
+            )
+            .is_ok_and(|output| output.status.success());
+        if ok {
+            Ok(StartOutcome::Registered)
+        } else {
+            Ok(StartOutcome::Fallback {
+                notice: "Automatic startup when you sign in could not be enabled here, so this peer will not start by itself after a reboot.".to_owned(),
+            })
+        }
+    }
+
+    fn remove_windows_run_entry(&self) -> Result<(), String> {
+        if self.windows_run_entry().is_none() {
+            return Ok(());
+        }
+        run_checked_allowing(
+            self.run_tool(
+                "reg",
+                &["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"],
+            ),
+            "disabling Windows sign-in startup",
+            is_windows_reg_absent,
+        )
     }
 
     fn start_systemd(&self, exe: &Path, log_path: &Path) -> Result<StartOutcome, String> {
@@ -365,7 +456,7 @@ impl ServiceEnv {
                 self.run_tool("launchctl", &["print", &target])
                     .is_ok_and(|output| output.status.success())
             }
-            Platform::Unsupported => false,
+            Platform::Windows | Platform::Unsupported => false,
         }
     }
 
@@ -381,7 +472,7 @@ impl ServiceEnv {
                 self.run_tool("systemctl", &["--user", "is-failed", SYSTEMD_SERVICE_NAME])
                     .is_ok_and(|output| output.status.success())
             }
-            Platform::Macos | Platform::Unsupported => false,
+            Platform::Macos | Platform::Windows | Platform::Unsupported => false,
         }
     }
 
@@ -485,6 +576,7 @@ impl ServiceEnv {
                 }
                 Ok(())
             }
+            Platform::Windows => self.remove_windows_run_entry(),
             Platform::Unsupported => Ok(()),
         }
     }
@@ -527,7 +619,7 @@ impl ServiceEnv {
                 }
                 Ok(())
             }
-            Platform::Unsupported => Ok(()),
+            Platform::Windows | Platform::Unsupported => Ok(()),
         }
     }
 
@@ -600,12 +692,37 @@ impl ServiceEnv {
                 }
                 Ok(())
             }
+            Platform::Windows => self.remove_windows_run_entry(),
             Platform::Unsupported => Ok(()),
         }
     }
 
     pub fn refresh_executable_if_installed(&self, data: &Path, exe: &Path, log_path: &Path) {
         if !self.applies_to(data) {
+            return;
+        }
+        if self.platform == Platform::Windows {
+            let expected = render_windows_run_command(exe);
+            if self
+                .windows_run_entry()
+                .as_deref()
+                .is_some_and(|current| current != expected)
+            {
+                let _ = self.run_tool(
+                    "reg",
+                    &[
+                        "add",
+                        WINDOWS_RUN_KEY,
+                        "/v",
+                        WINDOWS_RUN_VALUE,
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &expected,
+                        "/f",
+                    ],
+                );
+            }
             return;
         }
         let Some(path) = self.service_file_path() else {
@@ -617,7 +734,7 @@ impl ServiceEnv {
         let expected = match self.platform {
             Platform::Linux => render_systemd_unit(exe, log_path, &self.forwarded_env),
             Platform::Macos => render_launchd_plist(exe, log_path, &self.forwarded_env),
-            Platform::Unsupported => return,
+            Platform::Windows | Platform::Unsupported => return,
         };
         if fs::read_to_string(&path).ok().as_deref() == Some(expected.as_str()) {
             return;
@@ -703,6 +820,32 @@ fn is_launchd_service_absent(output: &Output) -> bool {
     stderr.contains("could not find") || stderr.contains("no such process")
 }
 
+fn is_windows_reg_absent(output: &Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    let combined = format!("{stdout}\n{stderr}");
+    combined.contains("unable to find") || combined.contains("not found")
+}
+
+fn parse_windows_reg_query(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(WINDOWS_RUN_VALUE)
+            && let Some((_, value)) = rest.split_once("REG_SZ")
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub fn render_windows_run_command(exe: &Path) -> String {
+    format!("\"{}\" peer start", exe.to_string_lossy())
+}
+
 fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -744,11 +887,11 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
     let write = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o644)
-            .open(&temp)?;
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        options.mode(0o644);
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
@@ -903,6 +1046,40 @@ pub fn render_launchd_plist(exe: &Path, log_path: &Path, env: &BTreeMap<String, 
 }
 
 #[cfg(test)]
+mod cross_platform_tests {
+    use super::*;
+
+    #[test]
+    fn windows_run_command_quotes_executable_and_parses_reg_query() {
+        let exe = Path::new(r"C:\Users\Priya\AppData\Local\Programs\Open Web Corpus\owc.exe");
+        let command = render_windows_run_command(exe);
+        assert_eq!(
+            command,
+            r#""C:\Users\Priya\AppData\Local\Programs\Open Web Corpus\owc.exe" peer start"#
+        );
+        let query_output = format!(
+            "\r\n{WINDOWS_RUN_KEY}\r\n    {WINDOWS_RUN_VALUE}    REG_SZ    {command}\r\n\r\n"
+        );
+        assert_eq!(parse_windows_reg_query(&query_output), Some(command));
+        assert_eq!(parse_windows_reg_query(""), None);
+    }
+
+    #[test]
+    fn default_data_dir_rejects_other_dirs_on_every_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        let default = crate::data::default_data_dir(Some(&base)).unwrap();
+        fs::create_dir_all(&default).unwrap();
+        assert!(is_default_data_dir(&default, Some(&base)));
+        assert!(!is_default_data_dir(
+            &default.with_file_name("owc-trial"),
+            Some(&base)
+        ));
+        assert!(!is_default_data_dir(&default, None));
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -1389,5 +1566,80 @@ exit 0"#,
             Some(&real_home)
         ));
         assert!(!is_default_data_dir(&default_data, None));
+    }
+
+    #[test]
+    fn windows_run_entry_registers_refreshes_survives_update_and_removes_on_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (env, data, _unit_dir, bin_dir) = test_env(dir.path(), Platform::Windows);
+        let state = dir.path().join("reg-value");
+        write_tool(
+            &bin_dir,
+            "reg",
+            &format!(
+                r#"state={state}
+case "$1" in
+  add)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "/d" ]; then shift; printf '%s' "$1" > "$state"; exit 0; fi
+      shift
+    done
+    exit 1
+    ;;
+  query)
+    if [ -f "$state" ]; then
+      printf '\n%s\n    %s    REG_SZ    %s\n' "$2" "$4" "$(cat "$state")"
+      exit 0
+    fi
+    echo "ERROR: The system was unable to find the specified registry key or value." >&2
+    exit 1
+    ;;
+  delete)
+    if [ -f "$state" ]; then rm -f "$state"; exit 0; fi
+    echo "ERROR: The system was unable to find the specified registry key or value." >&2
+    exit 1
+    ;;
+esac
+exit 1"#,
+                state = crate::remote::quote(&state.to_string_lossy()),
+            ),
+        );
+
+        let exe1 = Path::new(r"C:\Users\Priya\AppData\Local\Programs\owc.exe");
+        let exe2 = Path::new(r"C:\Users\Priya\AppData\Local\Programs\Open Web Corpus\owc.exe");
+        let log = data.join("peer/run/peer.log");
+
+        assert_eq!(
+            env.start(&data, exe1, &log).unwrap(),
+            StartOutcome::Registered
+        );
+        assert_eq!(
+            fs::read_to_string(&state).unwrap(),
+            render_windows_run_command(exe1)
+        );
+
+        env.refresh_executable_if_installed(&data, exe2, &log);
+        assert_eq!(
+            fs::read_to_string(&state).unwrap(),
+            render_windows_run_command(exe2)
+        );
+
+        env.stop_for_update(&data).unwrap();
+        assert!(state.exists());
+
+        env.disable_and_stop(&data).unwrap();
+        assert!(!state.exists());
+        env.remove(&data).unwrap();
+
+        write_tool(&bin_dir, "reg", "exit 1");
+        match env.start(&data, exe1, &log).unwrap() {
+            StartOutcome::Fallback { notice } => {
+                assert!(
+                    notice.contains("will not start by itself after a reboot"),
+                    "{notice}"
+                );
+            }
+            other => panic!("expected Fallback when reg fails, got {other:?}"),
+        }
     }
 }

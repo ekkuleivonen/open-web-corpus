@@ -24,10 +24,17 @@ fn owc_bin() -> &'static str {
 }
 
 fn short_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap()
+    #[cfg(unix)]
+    {
+        tempfile::Builder::new()
+            .prefix("owc")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::Builder::new().prefix("owc").tempdir().unwrap()
+    }
 }
 
 async fn run_cli(args: &[&str]) -> std::process::Output {
@@ -1106,6 +1113,7 @@ async fn pages_other_people_fetched_stay_in_the_network_you_leave() {
     }
 }
 
+#[cfg(unix)]
 fn ssh_computer(there: &Path) -> std::path::PathBuf {
     let bin = there.join(".local/bin");
     let data = there.join(".local/share/owc");
@@ -1126,6 +1134,7 @@ fn ssh_computer(there: &Path) -> std::path::PathBuf {
     data
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn discarding_over_ssh_when_start_fails_requires_the_same_readable_peer() {
     let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
@@ -1197,6 +1206,7 @@ async fn discarding_over_ssh_when_start_fails_requires_the_same_readable_peer() 
     stop_peer(home).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when_it_can() {
     let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
@@ -3021,6 +3031,7 @@ async fn same_network_adoption_repairs_corrupted_destination_chunk_instead_of_de
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn restarting_interrupted_three_hop_move_preserves_redirect_follows_link() {
     use std::os::unix::fs::PermissionsExt;

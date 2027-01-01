@@ -6,7 +6,9 @@ mod setup;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -458,6 +460,7 @@ async fn probe_status(peer_dir: &Path, limit: Duration) -> Result<StatusInfo, Pr
     }
 }
 
+#[cfg(unix)]
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate()).ok();
@@ -473,12 +476,21 @@ async fn shutdown_signal() {
     }
 }
 
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(unix)]
 fn ignore_hangup() {
     use tokio::signal::unix::{SignalKind, signal};
     if let Ok(mut hangup) = signal(SignalKind::hangup()) {
         tokio::spawn(async move { while hangup.recv().await.is_some() {} });
     }
 }
+
+#[cfg(not(unix))]
+fn ignore_hangup() {}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Peers {
@@ -609,25 +621,36 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         owc_control::service::StartOutcome::Fallback { notice } => {
             write_stderr(&notice);
         }
-        owc_control::service::StartOutcome::NotDefaultDataDir => {}
+        owc_control::service::StartOutcome::Registered
+        | owc_control::service::StartOutcome::NotDefaultDataDir => {}
     }
 
-    let log_stdout = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
+    let mut log_options = OpenOptions::new();
+    log_options.create(true).append(true);
+    #[cfg(unix)]
+    log_options.mode(0o600);
+    let log_stdout = log_options
         .open(&log_path)
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_stderr = log_stdout
         .try_clone()
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
     let mut command = ProcessCommand::new(exe);
-    command.arg("--data").arg(data).args(["peer", "run"]);
-    let mut child = command
+    command
+        .arg("--data")
+        .arg(data)
+        .args(["peer", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_stdout))
-        .stderr(Stdio::from(log_stderr))
-        .process_group(0)
+        .stderr(Stdio::from(log_stderr));
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000 | 0x0000_0200);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("starting peer: {error}"))?;
     let child_pid = child.id();
@@ -986,8 +1009,35 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                         if let Some(dir) = data_flag.as_deref() {
                             command.arg("--data").arg(dir);
                         }
-                        let error = command.args(["peer", "run"]).exec();
-                        Err(format!("could not restart owc after fleet update: {error}"))
+                        command.args(["peer", "run"]);
+                        #[cfg(unix)]
+                        {
+                            let error = command.exec();
+                            Err(format!("could not restart owc after fleet update: {error}"))
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            command.stdin(Stdio::null());
+                            if let Ok(log_stdout) =
+                                OpenOptions::new().create(true).append(true).open(&log_path)
+                                && let Ok(log_stderr) = log_stdout.try_clone()
+                            {
+                                command
+                                    .stdout(Stdio::from(log_stdout))
+                                    .stderr(Stdio::from(log_stderr));
+                            } else {
+                                command.stdout(Stdio::null()).stderr(Stdio::null());
+                            }
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                command.creation_flags(0x0800_0000 | 0x0000_0200);
+                            }
+                            command.spawn().map_err(|error| {
+                                format!("could not restart owc after fleet update: {error}")
+                            })?;
+                            Ok(None)
+                        }
                     }
                 }
             }

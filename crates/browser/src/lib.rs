@@ -4,13 +4,20 @@ mod scripts;
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+#[cfg(not(windows))]
+use std::io::BufRead;
+use std::io::{BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use chromiumoxide::browser::{Browser, BrowserConfig};
+#[cfg(not(windows))]
+use anyhow::anyhow;
+use anyhow::{Context, Result, bail, ensure};
+use chromiumoxide::browser::Browser;
+#[cfg(not(windows))]
+use chromiumoxide::browser::BrowserConfig;
 use chromiumoxide::cdp::browser_protocol::network::{EventResponseReceived, ResourceType};
 use chromiumoxide::page::ScreenshotParams;
 use futures::{FutureExt, StreamExt};
@@ -35,7 +42,10 @@ const STAGING: &str = ".install-";
 const LOCK: &str = ".install.lock";
 const USING: &str = ".using-";
 const PROFILE: &str = "owc-browser-";
+#[cfg(not(windows))]
 const FONTS_CONF: &str = "owc-fonts.conf";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -97,6 +107,7 @@ fn target() -> Result<&'static str> {
         ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
         ("x86_64", "macos") => "x86_64-apple-darwin",
         ("aarch64", "macos") => "aarch64-apple-darwin",
+        ("x86_64", "windows") => "x86_64-pc-windows-msvc",
         (arch, os) => bail!("no browser is available for {os} on {arch}"),
     })
 }
@@ -308,7 +319,7 @@ impl Browsers {
             .prefix(STAGING)
             .tempdir_in(&self.home)?;
         let archive = staging.path().join(&name);
-        let from = format!("{}/{name}", self.archives.trim_end_matches('/'));
+        let from = format!("{}/{name}", self.archives.trim_end_matches(['/', '\\']));
         fetch(&from, &archive)
             .await
             .with_context(|| format!("cannot download the browser from {from}"))?;
@@ -491,17 +502,81 @@ impl Browsers {
         .await?;
         let events = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let result = prove(&browser, &self.pages).await;
-        let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
-            browser.close().await.ok()?;
-            browser.wait().await.ok()
-        })
-        .await;
-        if !matches!(closed, Ok(Some(_))) {
-            let _ = browser.kill().await;
-        }
+        browser.close_and_wait().await;
         events.abort();
         proxy.shutdown();
         result
+    }
+}
+
+pub(crate) struct LaunchedBrowser {
+    browser: Browser,
+    #[cfg(windows)]
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+}
+
+impl Deref for LaunchedBrowser {
+    type Target = Browser;
+
+    fn deref(&self) -> &Self::Target {
+        &self.browser
+    }
+}
+
+impl DerefMut for LaunchedBrowser {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.browser
+    }
+}
+
+impl LaunchedBrowser {
+    pub(crate) fn child_pid(&mut self) -> Option<u32> {
+        #[cfg(not(windows))]
+        {
+            self.browser
+                .get_mut_child()
+                .and_then(|child| child.as_mut_inner().id())
+        }
+        #[cfg(windows)]
+        {
+            self.child.id()
+        }
+    }
+
+    pub(crate) async fn close_and_wait(&mut self) {
+        #[cfg(not(windows))]
+        {
+            let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                self.browser.close().await.ok()?;
+                self.browser.wait().await.ok()
+            })
+            .await;
+            if !matches!(closed, Ok(Some(_))) {
+                let _ = self.browser.kill().await;
+            }
+        }
+        #[cfg(windows)]
+        {
+            let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                self.browser.close().await.ok()?;
+                self.child.wait().await.ok()
+            })
+            .await;
+            if !matches!(closed, Ok(Some(_))) {
+                self.kill_process().await;
+            }
+        }
+    }
+
+    pub(crate) async fn kill_process(&mut self) {
+        #[cfg(not(windows))]
+        {
+            let _ = self.browser.kill().await;
+        }
+        #[cfg(windows)]
+        {
+            let _ = Box::into_pin(self.child.kill()).await;
+        }
     }
 }
 
@@ -509,13 +584,18 @@ pub(crate) fn env_test_no_sandbox() -> bool {
     std::env::var("OWC_TEST_NO_SANDBOX").is_ok_and(|value| value == "1")
 }
 
+#[cfg(not(windows))]
 pub(crate) async fn launch_browser(
     folder: &Path,
     proxy_addr: SocketAddr,
     window: (u32, u32),
     timeout: Duration,
     allow_no_sandbox: bool,
-) -> Result<(Browser, chromiumoxide::handler::Handler, tempfile::TempDir)> {
+) -> Result<(
+    LaunchedBrowser,
+    chromiumoxide::handler::Handler,
+    tempfile::TempDir,
+)> {
     let profiles = std::env::temp_dir();
     sweep_profiles(&profiles);
     let make_profile = || {
@@ -529,11 +609,11 @@ pub(crate) async fn launch_browser(
         let (browser, handler) = Browser::launch(config)
             .await
             .map_err(|error| DidNotStart(error.to_string()))?;
-        return Ok((browser, handler, profile));
+        return Ok((LaunchedBrowser { browser }, handler, profile));
     }
     let config = launch_config(folder, profile.path(), proxy_addr, window, timeout, false)?;
     match Browser::launch(config).await {
-        Ok((browser, handler)) => Ok((browser, handler, profile)),
+        Ok((browser, handler)) => Ok((LaunchedBrowser { browser }, handler, profile)),
         Err(error) => {
             let mut message = error.to_string();
             if !is_sandbox_error(&message)
@@ -565,7 +645,7 @@ pub(crate) async fn launch_browser(
                 true,
             )?;
             match Browser::launch(retry_config).await {
-                Ok((browser, handler)) => Ok((browser, handler, retry_profile)),
+                Ok((browser, handler)) => Ok((LaunchedBrowser { browser }, handler, retry_profile)),
                 Err(retry_error) => {
                     let mut retry_message = retry_error.to_string();
                     if matches!(retry_error, chromiumoxide::error::CdpError::LaunchExit(..))
@@ -586,6 +666,207 @@ pub(crate) async fn launch_browser(
     }
 }
 
+#[cfg(windows)]
+pub(crate) async fn launch_browser(
+    folder: &Path,
+    proxy_addr: SocketAddr,
+    window: (u32, u32),
+    timeout: Duration,
+    allow_no_sandbox: bool,
+) -> Result<(
+    LaunchedBrowser,
+    chromiumoxide::handler::Handler,
+    tempfile::TempDir,
+)> {
+    let profiles = std::env::temp_dir();
+    let make_profile = || {
+        tempfile::Builder::new()
+            .prefix(&format!("{PROFILE}{}-", std::process::id()))
+            .tempdir_in(&profiles)
+    };
+    let profile = make_profile()?;
+    if env_test_no_sandbox() {
+        let (launched, handler) =
+            launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, true).await?;
+        return Ok((launched, handler, profile));
+    }
+    match launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, false).await {
+        Ok((launched, handler)) => Ok((launched, handler, profile)),
+        Err(message) => {
+            if !is_sandbox_error(&message) {
+                return Err(DidNotStart(message).into());
+            }
+            if !allow_no_sandbox {
+                return Err(SandboxUnavailable(message).into());
+            }
+            drop(profile);
+            let retry_profile = make_profile()?;
+            match launch_windows_once(
+                folder,
+                retry_profile.path(),
+                proxy_addr,
+                window,
+                timeout,
+                true,
+            )
+            .await
+            {
+                Ok((launched, handler)) => Ok((launched, handler, retry_profile)),
+                Err(retry_message) => Err(DidNotStart(retry_message).into()),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn launch_windows_once(
+    folder: &Path,
+    profile: &Path,
+    proxy_addr: SocketAddr,
+    window: (u32, u32),
+    timeout: Duration,
+    no_sandbox: bool,
+) -> std::result::Result<(LaunchedBrowser, chromiumoxide::handler::Handler), String> {
+    use chromiumoxide::handler::{HandlerConfig, viewport::Viewport};
+    use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+    use tokio::io::AsyncBufReadExt;
+
+    let executable = folder.join(EXECUTABLE);
+    let mut args = vec![
+        "--remote-debugging-port=0".to_owned(),
+        format!("--user-data-dir={}", profile.display()),
+        format!("--window-size={},{}", window.0, window.1),
+        format!("--proxy-server=http://{proxy_addr}"),
+        "--proxy-bypass-list=<-loopback>".to_owned(),
+        "--disable-extensions".to_owned(),
+        "--headless".to_owned(),
+        "--hide-scrollbars".to_owned(),
+        "--mute-audio".to_owned(),
+        "--force-gpu-mem-available-mb=64".to_owned(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned(),
+        "--disable-background-networking".to_owned(),
+        "--enable-features=NetworkService,NetworkServiceInProcess".to_owned(),
+        "--disable-background-timer-throttling".to_owned(),
+        "--disable-backgrounding-occluded-windows".to_owned(),
+        "--disable-breakpad".to_owned(),
+        "--disable-client-side-phishing-detection".to_owned(),
+        "--disable-component-extensions-with-background-pages".to_owned(),
+        "--disable-default-apps".to_owned(),
+        "--disable-dev-shm-usage".to_owned(),
+        "--disable-features=TranslateUI".to_owned(),
+        "--disable-hang-monitor".to_owned(),
+        "--disable-ipc-flooding-protection".to_owned(),
+        "--disable-popup-blocking".to_owned(),
+        "--disable-prompt-on-repost".to_owned(),
+        "--disable-renderer-backgrounding".to_owned(),
+        "--disable-sync".to_owned(),
+        "--force-color-profile=srgb".to_owned(),
+        "--metrics-recording-only".to_owned(),
+        "--no-first-run".to_owned(),
+        "--enable-automation".to_owned(),
+        "--password-store=basic".to_owned(),
+        "--use-mock-keychain".to_owned(),
+        "--enable-blink-features=IdleDetection".to_owned(),
+        "--lang=en_US".to_owned(),
+    ];
+    if no_sandbox {
+        args.push("--no-sandbox".to_owned());
+        args.push("--disable-setuid-sandbox".to_owned());
+    }
+
+    let mut command = CommandWrap::with_new(&executable, |cmd| {
+        cmd.args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+    });
+    command.wrap(CreationFlags(CREATE_NO_WINDOW));
+    command.wrap(KillOnDrop);
+    command.wrap(JobObject);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+
+    let stderr = child
+        .stderr()
+        .take()
+        .ok_or_else(|| "browser stderr was not piped".to_owned())?;
+    let mut reader = tokio::io::BufReader::new(stderr);
+    let mut collected = Vec::new();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    let ws_url = loop {
+        let mut line = Vec::new();
+        tokio::select! {
+            _ = &mut deadline => {
+                let _ = Box::into_pin(child.kill()).await;
+                let detail = String::from_utf8_lossy(&collected).trim().to_owned();
+                return Err(if detail.is_empty() {
+                    "timed out waiting for browser debugging port".to_owned()
+                } else {
+                    format!("timed out waiting for browser debugging port: {detail}")
+                });
+            }
+            status = child.wait() => {
+                let detail = String::from_utf8_lossy(&collected).trim().to_owned();
+                return Err(match status {
+                    Ok(code) if detail.is_empty() => format!("browser exited with {code}"),
+                    Ok(code) => format!("browser exited with {code}: {detail}"),
+                    Err(error) => error.to_string(),
+                });
+            }
+            read = reader.read_until(b'\n', &mut line) => {
+                match read {
+                    Ok(0) => {
+                        let _ = Box::into_pin(child.kill()).await;
+                        let detail = String::from_utf8_lossy(&collected).trim().to_owned();
+                        return Err(if detail.is_empty() {
+                            "browser closed stderr before listening".to_owned()
+                        } else {
+                            format!("browser closed stderr before listening: {detail}")
+                        });
+                    }
+                    Ok(_) => {
+                        if collected.len() < 16 * 1024 {
+                            collected.extend_from_slice(&line);
+                        }
+                        if let Ok(text) = std::str::from_utf8(&line)
+                            && let Some((_, ws)) = text.rsplit_once("listening on ")
+                        {
+                            let ws = ws.trim();
+                            if ws.starts_with("ws") && ws.contains("devtools/browser") {
+                                break ws.to_owned();
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = Box::into_pin(child.kill()).await;
+                        return Err(error.to_string());
+                    }
+                }
+            }
+        }
+    };
+
+    let config = HandlerConfig {
+        ignore_https_errors: false,
+        viewport: Some(Viewport {
+            width: window.0,
+            height: window.1,
+            ..Default::default()
+        }),
+        ..HandlerConfig::default()
+    };
+    let (browser, handler) = match Browser::connect_with_config(ws_url, config).await {
+        Ok(connected) => connected,
+        Err(error) => {
+            let _ = Box::into_pin(child.kill()).await;
+            return Err(error.to_string());
+        }
+    };
+    Ok((LaunchedBrowser { browser, child }, handler))
+}
+
+#[cfg(not(windows))]
 async fn probe_launch_stderr(
     folder: PathBuf,
     profile: PathBuf,
@@ -645,6 +926,7 @@ async fn probe_launch_stderr(
     .flatten()
 }
 
+#[cfg(not(windows))]
 fn launch_config(
     folder: &Path,
     profile: &Path,
@@ -772,20 +1054,29 @@ enum Lock {
     Exclusive,
 }
 
-fn open(path: &Path) -> Result<File> {
-    match File::open(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::options()
+fn open(path: &Path, kind: Lock) -> Result<File> {
+    match kind {
+        Lock::Exclusive => File::options()
             .create(true)
             .truncate(false)
+            .read(true)
             .write(true)
             .open(path),
-        opened => opened,
+        Lock::Shared => match File::open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path),
+            opened => opened,
+        },
     }
     .with_context(|| format!("cannot open {}", path.display()))
 }
 
 fn try_flock(path: &Path, kind: Lock) -> Result<Option<File>> {
-    let file = open(path)?;
+    let file = open(path, kind)?;
     let locked = match kind {
         Lock::Shared => file.try_lock_shared(),
         Lock::Exclusive => file.try_lock(),
@@ -855,6 +1146,7 @@ fn alive(pid: u32) -> bool {
     })
 }
 
+#[cfg(not(windows))]
 fn fonts_conf(folder: &Path, profile: &Path) -> String {
     let path = |path: PathBuf| {
         path.to_string_lossy()
@@ -1237,6 +1529,7 @@ mod tests {
             "aarch64-unknown-linux-gnu",
             "x86_64-apple-darwin",
             "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
         ] {
             let name = format!("browser-{target}.tar.gz");
             assert!(
@@ -1289,5 +1582,56 @@ mod tests {
 
         browsers.set_allow_no_sandbox(false).unwrap();
         assert!(!home.join(ALLOW_NO_SANDBOX).exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_job_object_terminates_browser_child_tree_on_drop() {
+        use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+
+        let mut command = CommandWrap::with_new("powershell.exe", |cmd| {
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Start-Sleep -Seconds 60",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        });
+        command.wrap(CreationFlags(CREATE_NO_WINDOW));
+        command.wrap(KillOnDrop);
+        command.wrap(JobObject);
+        let mut child = command.spawn().unwrap();
+        let stdout = child.stdout().take().unwrap();
+        let mut line = String::new();
+        tokio::io::AsyncBufReadExt::read_line(&mut tokio::io::BufReader::new(stdout), &mut line)
+            .await
+            .unwrap();
+        let grandchild_pid: u32 = line.trim().parse().expect("grandchild PID missing");
+
+        drop(child);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let check = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("if (Get-Process -Id {grandchild_pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"),
+                ])
+                .status()
+                .unwrap();
+            if check.success() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "grandchild process {grandchild_pid} survived JobObject drop"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }
