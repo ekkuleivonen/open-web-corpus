@@ -54,6 +54,7 @@ pub struct Fetcher<L = SystemLookup, C = PublicOnly> {
     peer_sites: PeerSites,
     tls: Option<rustls::ClientConfig>,
     browser: Option<BrowserRunner>,
+    use_system_proxy: bool,
 }
 
 struct FetcherProxyLookup<L>(Arc<L>);
@@ -71,7 +72,10 @@ impl<L: Lookup> owc_browser::ProxyLookup for FetcherProxyLookup<L> {
 
 impl Fetcher {
     pub fn new() -> Fetcher {
-        Fetcher::with(SystemLookup, PublicOnly, Limits::default(), Pace::default())
+        let mut fetcher =
+            Fetcher::with(SystemLookup, PublicOnly, Limits::default(), Pace::default());
+        fetcher.use_system_proxy = true;
+        fetcher
     }
 }
 
@@ -142,6 +146,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             peer_sites: PeerSites::new(pace.longest_wait),
             tls: trusted_tls(),
             browser: None,
+            use_system_proxy: false,
         }
     }
 
@@ -162,6 +167,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             max_document_bytes: self.limits.max_document_bytes,
             address_policy: owc_browser::AddressPolicy::custom(move |addr| check.allows(addr)),
             restrict_connect_ports: self.check.restricts_connect_ports(),
+            use_system_proxy: self.use_system_proxy,
             lookup,
             ..owc_browser::RenderPolicy::default()
         };
@@ -243,7 +249,8 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             Some(self.sites.slot(&site).await)
         };
         capture.waited = asked.elapsed();
-        let addresses = match self.addresses(url).await {
+        let proxied = self.proxied(url);
+        let addresses = match self.addresses(url, proxied).await {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
                 if let Some(slot) = slot {
@@ -264,7 +271,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 );
             }
         };
-        let (capture, answered_after) = self.exchange(capture, &addresses, clock).await;
+        let (capture, answered_after) = self.exchange(capture, &addresses, proxied, clock).await;
         let (capture, observation) = match &self.browser {
             Some(runner) => self.maybe_render(runner, capture, hint).await,
             None => (capture, None),
@@ -380,18 +387,46 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         )
     }
 
-    async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, Unreachable> {
+    fn proxied(&self, url: &Url) -> bool {
+        if !self.use_system_proxy {
+            return false;
+        }
+        let Ok(uri) = url.as_str().parse::<http::Uri>() else {
+            return false;
+        };
+        hyper_util::client::proxy::matcher::Matcher::from_system()
+            .intercept(&uri)
+            .is_some()
+    }
+
+    async fn addresses(&self, url: &Url, proxied: bool) -> Result<Vec<SocketAddr>, Unreachable> {
         let port = url.port_or_known_default().ok_or(Unreachable::Refused)?;
         let found = match url.host().ok_or(Unreachable::Refused)? {
             Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
             Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-            Host::Domain(name) => timeout(self.limits.connect, self.lookup.lookup(name, port))
-                .await
-                .map_err(|_| Unreachable::NotFound)?
-                .map_err(|_| Unreachable::NotFound)?,
+            Host::Domain(name) => {
+                if proxied && is_local_domain(name) {
+                    return Err(Unreachable::Refused);
+                }
+                match timeout(self.limits.connect, self.lookup.lookup(name, port)).await {
+                    Ok(Ok(addrs)) => addrs,
+                    Ok(Err(_)) | Err(_) if proxied => return Ok(Vec::new()),
+                    Ok(Err(_)) | Err(_) => return Err(Unreachable::NotFound),
+                }
+            }
         };
         if found.is_empty() {
+            if proxied && matches!(url.host(), Some(Host::Domain(_))) {
+                return Ok(Vec::new());
+            }
             return Err(Unreachable::NotFound);
+        }
+        if proxied
+            && found
+                .iter()
+                .any(|&address| address.port() != port || !self.check.allows(address))
+        {
+            return Err(Unreachable::Refused);
         }
         let allowed: Vec<SocketAddr> = found
             .into_iter()
@@ -407,9 +442,10 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         &self,
         capture: Capture,
         addresses: &[SocketAddr],
+        proxied: bool,
         clock: CaptureClock,
     ) -> (Capture, Option<Duration>) {
-        let Ok(client) = self.client(&capture.url, addresses) else {
+        let Ok(client) = self.client(&capture.url, addresses, proxied) else {
             return (capture.flagged(Flag::NetworkError), None);
         };
         let mut capture = capture;
@@ -477,20 +513,27 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         capture
     }
 
-    fn client(&self, url: &Url, addresses: &[SocketAddr]) -> reqwest::Result<reqwest::Client> {
+    fn client(
+        &self,
+        url: &Url,
+        addresses: &[SocketAddr],
+        proxied: bool,
+    ) -> reqwest::Result<reqwest::Client> {
         let mut builder = reqwest::Client::builder()
-            .no_proxy()
             .redirect(redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
             .pool_max_idle_per_host(0)
             .connect_timeout(self.limits.connect)
             .timeout(self.limits.response);
+        if !proxied {
+            builder = builder.no_proxy();
+            if let Some(Host::Domain(name)) = url.host() {
+                builder = builder.resolve_to_addrs(name, addresses);
+            }
+        }
         if let Some(tls) = &self.tls {
             builder = builder.tls_backend_preconfigured(tls.clone());
-        }
-        if let Some(Host::Domain(name)) = url.host() {
-            builder = builder.resolve_to_addrs(name, addresses);
         }
         builder.build()
     }
@@ -515,6 +558,14 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         };
         Ok((body, document))
     }
+}
+
+fn is_local_domain(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
 }
 
 fn trusted_tls() -> Option<rustls::ClientConfig> {
@@ -795,7 +846,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_allowed_answers_are_handed_to_the_client() {
         let fetcher = fetcher(&[[10, 0, 0, 1], [93, 184, 215, 14], [127, 0, 0, 1]]);
-        let Ok(addresses) = fetcher.addresses(&url("https://example.com/")).await else {
+        let Ok(addresses) = fetcher.addresses(&url("https://example.com/"), false).await else {
             panic!("a public answer was offered");
         };
         assert_eq!(addresses, ["93.184.215.14:443".parse().unwrap()]);
@@ -805,10 +856,10 @@ mod tests {
     async fn an_address_written_as_an_ip_skips_the_lookup_and_is_checked() {
         let fetcher = fetcher(&[[93, 184, 215, 14]]);
         let result = fetcher
-            .addresses(&url("http://[::ffff:7f00:1]:8082/"))
+            .addresses(&url("http://[::ffff:7f00:1]:8082/"), false)
             .await;
         assert!(matches!(result, Err(Unreachable::Refused)));
-        let Ok(addresses) = fetcher.addresses(&url("http://1.1.1.1/")).await else {
+        let Ok(addresses) = fetcher.addresses(&url("http://1.1.1.1/"), false).await else {
             panic!("a public address was refused");
         };
         assert_eq!(addresses, ["1.1.1.1:80".parse().unwrap()]);
@@ -1234,5 +1285,82 @@ mod tests {
                 Outcome::Overloaded(Some(Duration::from_secs(12)))
             );
         }
+    }
+
+    struct StubLookup(Result<Vec<SocketAddr>, io::ErrorKind>);
+
+    impl Lookup for StubLookup {
+        async fn lookup(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+            match &self.0 {
+                Ok(addrs) => Ok(addrs.clone()),
+                Err(kind) => Err(io::Error::from(*kind)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn proxied_address_check_refuses_private_ips_local_domains_and_mixed_dns_while_allowing_proxy_dns()
+     {
+        assert!(is_local_domain("localhost"));
+        assert!(is_local_domain("LOCALHOST."));
+        assert!(is_local_domain("app.localhost"));
+        assert!(is_local_domain("printer.local"));
+        assert!(is_local_domain("metadata.google.internal"));
+        assert!(!is_local_domain("example.com"));
+
+        let no_dns = Fetcher::with(
+            StubLookup(Err(io::ErrorKind::NotFound)),
+            PublicOnly,
+            Limits::default(),
+            Pace::default(),
+        );
+        assert!(matches!(
+            no_dns.addresses(&url("https://127.0.0.1/"), true).await,
+            Err(Unreachable::Refused)
+        ));
+        assert!(matches!(
+            no_dns.addresses(&url("https://10.0.0.1/"), true).await,
+            Err(Unreachable::Refused)
+        ));
+        assert!(matches!(
+            no_dns.addresses(&url("https://localhost/"), true).await,
+            Err(Unreachable::Refused)
+        ));
+        assert!(matches!(
+            no_dns
+                .addresses(&url("https://intranet.internal/"), true)
+                .await,
+            Err(Unreachable::Refused)
+        ));
+        assert_eq!(
+            no_dns
+                .addresses(&url("https://example.com/"), true)
+                .await
+                .ok(),
+            Some(Vec::new())
+        );
+
+        let mixed_dns = Fetcher::with(
+            StubLookup(Ok(vec![
+                "10.0.0.5:443".parse().unwrap(),
+                "93.184.216.34:443".parse().unwrap(),
+            ])),
+            PublicOnly,
+            Limits::default(),
+            Pace::default(),
+        );
+        assert!(matches!(
+            mixed_dns
+                .addresses(&url("https://dual.example/"), true)
+                .await,
+            Err(Unreachable::Refused)
+        ));
+        assert_eq!(
+            mixed_dns
+                .addresses(&url("https://dual.example/"), false)
+                .await
+                .ok(),
+            Some(vec!["93.184.216.34:443".parse().unwrap()])
+        );
     }
 }

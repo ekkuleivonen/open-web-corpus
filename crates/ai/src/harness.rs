@@ -5,7 +5,7 @@ use std::str::FromStr;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use serde::Serialize;
 
-use crate::shell_path::{effective_path, find_executable_in_path, is_executable_file};
+use crate::shell_path::{effective_path, find_executable_in_path, resolve_executable_path};
 
 pub const CLAUDE_HARNESS_ID: &str = "claude";
 pub const CODEX_HARNESS_ID: &str = "codex";
@@ -75,11 +75,17 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
         .and_then(|name| name.to_str())
         .unwrap_or("custom AI harness");
     let lower = basename.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".com"))
+        .unwrap_or(&lower);
     if lower.contains("claude") {
         ("Claude Code".to_owned(), CLAUDE_HARNESS_ID.to_owned(), true)
     } else if lower.contains("codex") {
         ("Codex".to_owned(), CODEX_HARNESS_ID.to_owned(), false)
-    } else if lower.contains("antigravity") || lower == "agy" {
+    } else if lower.contains("antigravity") || stem == "agy" {
         (
             "Antigravity".to_owned(),
             ANTIGRAVITY_HARNESS_ID.to_owned(),
@@ -93,7 +99,7 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
 fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
     let cmd = cfg.command();
     if cmd.components().count() > 1 || cmd.is_absolute() {
-        return is_executable_file(cmd);
+        return resolve_executable_path(cmd).is_some();
     }
     let Some(name) = cmd.to_str() else {
         return false;
@@ -429,17 +435,49 @@ pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) 
     format_harness_error(&text, harness_id)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
     fn write_exe(dir: &Path, name: &str) {
-        let path = dir.join(name);
-        fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let path = dir.join(format!("{name}.cmd"));
+            fs::write(&path, b"@echo off\r\nexit /b 0\r\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn safe_override_label_handles_windows_extensions() {
+        assert_eq!(
+            safe_override_label("agy.exe acp"),
+            (
+                "Antigravity".to_owned(),
+                ANTIGRAVITY_HARNESS_ID.to_owned(),
+                false
+            )
+        );
+        assert_eq!(
+            safe_override_label("agy.cmd acp"),
+            (
+                "Antigravity".to_owned(),
+                ANTIGRAVITY_HARNESS_ID.to_owned(),
+                false
+            )
+        );
+        assert_eq!(
+            safe_override_label("claude.exe --print"),
+            ("Claude Code".to_owned(), CLAUDE_HARNESS_ID.to_owned(), true)
+        );
     }
 
     #[test]
