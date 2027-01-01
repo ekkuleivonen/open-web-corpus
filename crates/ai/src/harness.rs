@@ -60,9 +60,82 @@ fn find_pi_cli(path_env: &OsString) -> Option<PathBuf> {
     find_executable_in_path("pi", path_env)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_windows_args(input: &str) -> Result<Vec<String>, ()> {
+    let mut args = Vec::new();
+    let mut chars = input.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut arg = String::new();
+        let mut in_quotes = false;
+        while let Some(c) = chars.next() {
+            if !in_quotes && c.is_whitespace() {
+                break;
+            }
+            if c == '\\' {
+                let mut slashes = 1usize;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    slashes += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    for _ in 0..(slashes / 2) {
+                        arg.push('\\');
+                    }
+                    chars.next();
+                    if slashes % 2 == 1 {
+                        arg.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                } else {
+                    for _ in 0..slashes {
+                        arg.push('\\');
+                    }
+                }
+            } else if c == '"' {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    chars.next();
+                    arg.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            } else {
+                arg.push(c);
+            }
+        }
+        if in_quotes {
+            return Err(());
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+fn parse_acp_agent(command: &str) -> Result<AcpAgent, ()> {
+    let trimmed = command.trim();
+    if trimmed.starts_with('{') {
+        return AcpAgent::from_str(trimmed).map_err(|_| ());
+    }
+    #[cfg(windows)]
+    {
+        let parts = split_windows_args(trimmed)?;
+        AcpAgent::from_args(parts).map_err(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        AcpAgent::from_str(trimmed).map_err(|_| ())
+    }
+}
+
 fn safe_override_label(raw: &str) -> (String, String, bool) {
     let trimmed = raw.trim();
-    let executable = if trimmed.starts_with('{') {
+    let executable = if let Ok(agent) = parse_acp_agent(trimmed) {
+        Some(agent.config().command().to_string_lossy().into_owned())
+    } else if trimmed.starts_with('{') {
         serde_json::from_str::<serde_json::Value>(trimmed)
             .ok()
             .and_then(|v| v.get("command")?.as_str().map(str::to_owned))
@@ -136,7 +209,7 @@ pub(crate) fn detect_harnesses_in_path(
 
     if let Some((command, source_detail)) = explicit {
         let (display_name, _, is_claude) = safe_override_label(&command);
-        let (available, detail) = match AcpAgent::from_str(&command) {
+        let (available, detail) = match parse_acp_agent(&command) {
             Ok(agent) => {
                 let cfg = agent.into_config();
                 if override_executable_available(&cfg, path_env) {
@@ -317,7 +390,7 @@ pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, Str
 
 fn plan_custom(command: &str, path_env: &OsString) -> Result<LaunchPlan, String> {
     let (display_name, harness_id, _) = safe_override_label(command);
-    let mut cfg = AcpAgent::from_str(command)
+    let mut cfg = parse_acp_agent(command)
         .map_err(|_| format!("invalid agent command for '{display_name}'"))?
         .into_config();
     if !cfg.environment().contains_key("PATH") {
@@ -478,6 +551,35 @@ mod tests {
             safe_override_label("claude.exe --print"),
             ("Claude Code".to_owned(), CLAUDE_HARNESS_ID.to_owned(), true)
         );
+    }
+
+    #[test]
+    fn split_windows_args_preserves_backslashes_and_quoted_paths() {
+        assert_eq!(
+            split_windows_args(r"python3 C:\Users\priya\mock_acp.py --flag"),
+            Ok(vec![
+                "python3".to_owned(),
+                r"C:\Users\priya\mock_acp.py".to_owned(),
+                "--flag".to_owned(),
+            ])
+        );
+        assert_eq!(
+            split_windows_args(r#""C:\Program Files\Antigravity\agy.exe" acp --dir "C:\work dir""#),
+            Ok(vec![
+                r"C:\Program Files\Antigravity\agy.exe".to_owned(),
+                "acp".to_owned(),
+                "--dir".to_owned(),
+                r"C:\work dir".to_owned(),
+            ])
+        );
+        assert_eq!(
+            split_windows_args(r#""C:\Program Files\Tool\bin\\" arg"#),
+            Ok(vec![
+                r"C:\Program Files\Tool\bin\".to_owned(),
+                "arg".to_owned(),
+            ])
+        );
+        assert_eq!(split_windows_args(r#""unclosed"#), Err(()));
     }
 
     #[test]
