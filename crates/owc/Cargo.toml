@@ -65,6 +65,9 @@ tracing = "0.1.44"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "termios", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+win-custody = "0.1.7"
+
 [dev-dependencies]
 flate2 = "1.1.11"
 iroh = { version = "1.7.0", default-features = false, features = ["metrics", "test-utils"] }

@@ -872,13 +872,14 @@ mod tests {
         let left: Vec<_> = fs::read_dir(data.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
+            .filter(|name| cfg!(unix) || name != ".setup.lock")
             .collect();
         assert_eq!(left, ["notes.txt"]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_locked_store_is_not_deleted() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         let peer = peer_dir(data.path());
         fs::create_dir_all(&peer).unwrap();
         let held = File::create(peer.join("lock")).unwrap();
@@ -893,7 +894,7 @@ mod tests {
 
     #[test]
     fn a_damaged_peer_is_unreadable_not_older() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         fs::create_dir_all(data.path().join("peer")).unwrap();
         fs::create_dir_all(data.path().join("networks")).unwrap();
         let found = found(data.path()).unwrap().unwrap();

@@ -635,32 +635,71 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
     let log_stderr = log_stdout
         .try_clone()
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = ProcessCommand::new(exe);
-    command
-        .arg("--data")
-        .arg(data)
-        .args(["peer", "run"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_stdout))
-        .stderr(Stdio::from(log_stderr));
     #[cfg(unix)]
-    command.process_group(0);
+    let (mut child, child_pid) = {
+        let mut command = ProcessCommand::new(exe);
+        command
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_stdout))
+            .stderr(Stdio::from(log_stderr))
+            .process_group(0);
+        let child = command
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child.id();
+        (child, pid)
+    };
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000 | 0x0000_0200);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("starting peer: {error}"))?;
-    let child_pid = child.id();
+    let (child, child_pid) = {
+        let mut launch = win_custody::Launch::new(&exe);
+        launch
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdout(&log_stdout)
+            .stderr(&log_stderr)
+            .creation_flags(0x0000_0200);
+        let child = launch
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child
+            .pid()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        (child, pid)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (mut child, child_pid) = {
+        let mut command = ProcessCommand::new(exe);
+        command
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_stdout))
+            .stderr(Stdio::from(log_stderr));
+        let child = command
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child.id();
+        (child, pid)
+    };
 
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(status) = child
+        #[cfg(not(windows))]
+        let exited = child
             .try_wait()
             .map_err(|error| format!("checking peer process: {error}"))?
-        {
+            .map(|status| status.to_string());
+        #[cfg(windows)]
+        let exited = child
+            .exit_code()
+            .map_err(|error| format!("checking peer process: {error}"))?
+            .map(|code| format!("exit code: {code}"));
+        if let Some(status) = exited {
             let detail = recent_log(&log_path, log_offset);
             if detail.is_empty() {
                 return Err(format!("peer exited with {status}"));
@@ -669,8 +708,16 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         }
         let now = Instant::now();
         if now >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            #[cfg(not(windows))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            {
+                let _ = child.terminate(1);
+                let _ = child.wait(Some(Duration::from_secs(5)));
+            }
             let detail = recent_log(&log_path, log_offset);
             if detail.is_empty() {
                 return Err(format!("peer for {network} did not become ready in time"));
@@ -1005,34 +1052,50 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                             &executable,
                             &log_path,
                         );
-                        let mut command = ProcessCommand::new(&executable);
-                        if let Some(dir) = data_flag.as_deref() {
-                            command.arg("--data").arg(dir);
-                        }
-                        command.args(["peer", "run"]);
                         #[cfg(unix)]
                         {
-                            let error = command.exec();
+                            let mut command = ProcessCommand::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                command.arg("--data").arg(dir);
+                            }
+                            let error = command.args(["peer", "run"]).exec();
                             Err(format!("could not restart owc after fleet update: {error}"))
                         }
-                        #[cfg(not(unix))]
+                        #[cfg(windows)]
                         {
-                            command.stdin(Stdio::null());
-                            if let Ok(log_stdout) =
-                                OpenOptions::new().create(true).append(true).open(&log_path)
-                                && let Ok(log_stderr) = log_stdout.try_clone()
-                            {
-                                command
-                                    .stdout(Stdio::from(log_stdout))
-                                    .stderr(Stdio::from(log_stderr));
-                            } else {
-                                command.stdout(Stdio::null()).stderr(Stdio::null());
+                            let log_stdout = OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&log_path)
+                                .ok();
+                            let log_stderr =
+                                log_stdout.as_ref().and_then(|file| file.try_clone().ok());
+                            let mut launch = win_custody::Launch::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                launch.arg("--data").arg(dir);
                             }
-                            #[cfg(windows)]
+                            launch.args(["peer", "run"]).creation_flags(0x0000_0200);
+                            if let (Some(stdout), Some(stderr)) =
+                                (log_stdout.as_ref(), log_stderr.as_ref())
                             {
-                                use std::os::windows::process::CommandExt;
-                                command.creation_flags(0x0800_0000 | 0x0000_0200);
+                                launch.stdout(stdout).stderr(stderr);
                             }
+                            launch.spawn().map_err(|error| {
+                                format!("could not restart owc after fleet update: {error}")
+                            })?;
+                            Ok(None)
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        {
+                            let mut command = ProcessCommand::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                command.arg("--data").arg(dir);
+                            }
+                            command
+                                .args(["peer", "run"])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null());
                             command.spawn().map_err(|error| {
                                 format!("could not restart owc after fleet update: {error}")
                             })?;
