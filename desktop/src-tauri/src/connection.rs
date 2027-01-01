@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, State};
-use tokio::{net::UnixStream, sync::watch, time::timeout};
+use tokio::{sync::watch, time::timeout};
 
 pub(crate) const CHANGED: &str = "The connection changed.";
 const UNKNOWN: &str = "The connection closed. The outcome of the change is unknown. Check the peer before trying again.";
@@ -183,7 +183,10 @@ impl Session {
         .await
     }
 
-    pub async fn connect_stream(&self, network: Option<&str>) -> Result<UnixStream, String> {
+    pub async fn connect_stream(
+        &self,
+        network: Option<&str>,
+    ) -> Result<owc_control::ControlStream, String> {
         self.until_closed(
             async {
                 let (_, info, _) = self
@@ -206,7 +209,7 @@ impl Session {
                 let wait = Duration::from_secs(if socket.is_some() { 10 } else { 2 });
                 timeout(wait, async {
                     match &socket {
-                        Some(path) => UnixStream::connect(path).await,
+                        Some(path) => owc_control::connect_path(path).await,
                         None => {
                             let folder = self.local_folder().map_err(std::io::Error::other)?;
                             owc_control::transport::connect(&folder).await
@@ -269,7 +272,9 @@ impl Session {
             async {
                 let mut client = match &socket {
                     Some(path) => Client::from_stream(
-                        UnixStream::connect(path).await.map_err(ClientError::Io)?,
+                        owc_control::connect_path(path)
+                            .await
+                            .map_err(ClientError::Io)?,
                     ),
                     None => {
                         Client::connect(&self.local_folder().map_err(ClientError::Protocol)?)

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
-use std::fs::{self, Permissions};
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,10 +12,10 @@ use owc_ai::{
     SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, TaskProfile, ToolPolicy,
     compose_instructions, detect_harnesses,
 };
+use owc_control::{ControlListener, ControlStream};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tempfile::TempDir;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -52,21 +54,27 @@ impl ControlProxy {
     ) -> Result<Self, String>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<UnixStream, String>> + Send + 'static,
+        Fut: Future<Output = Result<ControlStream, String>> + Send + 'static,
     {
         if *closed.borrow() {
             return Err(CHANGED.into());
         }
-        let dir = tempfile::Builder::new()
-            .prefix("owc-agent-")
-            .permissions(Permissions::from_mode(0o700))
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("owc-agent-");
+        #[cfg(unix)]
+        builder.permissions(Permissions::from_mode(0o700));
+        #[cfg(unix)]
+        let dir = builder
             .tempdir_in("/tmp")
             .map_err(|error| format!("Could not create a private proxy folder: {error}"))?;
-        let socket_path = dir.path().join("control.sock");
-        let listener = UnixListener::bind(&socket_path)
+        #[cfg(not(unix))]
+        let dir = builder
+            .tempdir()
+            .map_err(|error| format!("Could not create a private proxy folder: {error}"))?;
+        let raw_path = dir.path().join("control.sock");
+        let listener = ControlListener::bind_path(&raw_path)
             .map_err(|error| format!("Could not bind the agent control proxy: {error}"))?;
-        fs::set_permissions(&socket_path, Permissions::from_mode(0o600))
-            .map_err(|error| format!("Could not secure the agent control proxy: {error}"))?;
+        let socket_path = listener.path().to_path_buf();
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let connect = Arc::new(connect);
@@ -83,7 +91,7 @@ impl ControlProxy {
                     Some(_) = forwards.join_next(), if !forwards.is_empty() => continue,
                     accepted = listener.accept() => accepted,
                 };
-                let Ok((mut client, _)) = accepted else {
+                let Ok(mut client) = accepted else {
                     break;
                 };
                 let connect = Arc::clone(&connect);
@@ -103,7 +111,7 @@ impl ControlProxy {
                         biased;
                         _ = conn_closed.wait_for(|value| *value) => {}
                         _ = conn_shutdown.wait_for(|value| *value) => {}
-                        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                        _ = owc_control::forward(&mut client, &mut upstream) => {}
                     }
                 });
             }
@@ -538,6 +546,7 @@ pub async fn agent_close_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
     use std::time::Duration;
 
@@ -763,15 +772,18 @@ while True:
     async fn control_proxy_forwards_traffic_and_stops_when_closed_fires() {
         let upstream_dir = tempfile::tempdir_in("/tmp").unwrap();
         let upstream_path = upstream_dir.path().join("upstream.sock");
-        let upstream_listener = UnixListener::bind(&upstream_path).unwrap();
+        let upstream_listener = ControlListener::bind_path(&upstream_path).unwrap();
         let server_task = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = upstream_listener.accept().await {
+            while let Ok(mut stream) = upstream_listener.accept().await {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 64];
                     loop {
                         match stream.read(&mut buf).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                if &buf[..n] == b"drop" {
+                                    break;
+                                }
                                 if &buf[..n] == b"hold" {
                                     let _ = stream.write_all(b"held").await;
                                     std::future::pending::<()>().await;
@@ -791,33 +803,51 @@ while True:
         let proxy = ControlProxy::start_with_connector(closed_rx, move || {
             let path = connect_path.clone();
             async move {
-                UnixStream::connect(&path)
+                owc_control::connect_path(&path)
                     .await
                     .map_err(|error| error.to_string())
             }
         })
         .unwrap();
 
-        let dir_mode = fs::metadata(proxy.socket_path().parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        let sock_mode = fs::metadata(proxy.socket_path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(sock_mode, 0o600);
+        #[cfg(unix)]
+        {
+            let dir_mode = std::fs::metadata(proxy.socket_path().parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let sock_mode = std::fs::metadata(proxy.socket_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(sock_mode, 0o600);
+        }
 
-        let mut client1 = UnixStream::connect(proxy.socket_path()).await.unwrap();
+        let mut client1 = owc_control::connect_path(proxy.socket_path())
+            .await
+            .unwrap();
         client1.write_all(b"hello-proxy").await.unwrap();
         let mut reply = [0u8; 11];
         client1.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"hello-proxy");
 
-        let mut held = UnixStream::connect(proxy.socket_path()).await.unwrap();
+        let mut dropped = owc_control::connect_path(proxy.socket_path())
+            .await
+            .unwrap();
+        dropped.write_all(b"drop").await.unwrap();
+        let mut drop_buf = [0u8; 8];
+        let drop_eof = timeout(Duration::from_secs(2), dropped.read(&mut drop_buf))
+            .await
+            .expect("client hung after upstream disconnected")
+            .unwrap();
+        assert_eq!(drop_eof, 0);
+
+        let mut held = owc_control::connect_path(proxy.socket_path())
+            .await
+            .unwrap();
         held.write_all(b"hold").await.unwrap();
         let mut ack = [0u8; 4];
         held.read_exact(&mut ack).await.unwrap();
@@ -834,7 +864,7 @@ while True:
 
         let refused = timeout(Duration::from_secs(2), async {
             loop {
-                match UnixStream::connect(proxy.socket_path()).await {
+                match owc_control::connect_path(proxy.socket_path()).await {
                     Err(_) => break true,
                     Ok(mut stream) => {
                         let mut b = [0u8; 1];
@@ -902,7 +932,9 @@ while True:
 
         let (status_reply, ()) = tokio::join!(
             async {
-                let stream = UnixStream::connect(proxy.socket_path()).await.unwrap();
+                let stream = owc_control::connect_path(proxy.socket_path())
+                    .await
+                    .unwrap();
                 owc_control::Client::from_stream(stream).status().await
             },
             async {
@@ -930,7 +962,7 @@ while True:
         let wrong_net_proxy = ControlProxy::start(session.clone(), "9999".repeat(16)).unwrap();
         let (wrong_net_reply, ()) = tokio::join!(
             async {
-                let stream = UnixStream::connect(wrong_net_proxy.socket_path())
+                let stream = owc_control::connect_path(wrong_net_proxy.socket_path())
                     .await
                     .unwrap();
                 owc_control::Client::from_stream(stream).status().await

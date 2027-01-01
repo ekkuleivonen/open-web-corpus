@@ -1,16 +1,13 @@
+pub mod client;
 mod data;
 pub mod fleet;
 pub mod frame;
 pub mod protocol;
-pub mod reports;
-
-#[cfg(unix)]
-pub mod client;
 #[cfg(unix)]
 pub mod remote;
+pub mod reports;
 #[cfg(unix)]
 pub mod service;
-#[cfg(unix)]
 pub mod transport;
 
 pub use data::{
@@ -35,10 +32,8 @@ pub use protocol::{
     SealedFile, StatusInfo, TimeOn, Uptime, Value, ViewColumn, ViewInfo,
 };
 
-#[cfg(unix)]
 pub use client::{Client, ClientError, StartedCrawl};
-#[cfg(unix)]
 pub use transport::{
-    ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, check_socket_path,
-    prepare_run_dir, socket_path,
+    ControlListener, ControlStream, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, check_socket_path,
+    connect, connect_path, forward, prepare_run_dir, socket_path,
 };

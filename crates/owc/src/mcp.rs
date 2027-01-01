@@ -19,7 +19,6 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
-use tokio::net::UnixStream;
 
 use crate::format::{crawl_summary, format_client_error, parse_crawl_request};
 
@@ -754,7 +753,7 @@ impl OwcMcp {
             PeerTarget::Dir(dir) => Client::connect(dir)
                 .await
                 .map_err(|error| format_client_error(error, self.data_flag.as_deref())),
-            PeerTarget::Socket(path) => UnixStream::connect(path)
+            PeerTarget::Socket(path) => owc_control::connect_path(path)
                 .await
                 .map(Client::from_stream)
                 .map_err(|error| {

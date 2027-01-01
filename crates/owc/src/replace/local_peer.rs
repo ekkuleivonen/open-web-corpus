@@ -5,10 +5,9 @@ use std::time::Duration;
 use minicbor::Decode;
 use owc::network::Membership;
 use owc_control::{
-    ClientError, ControlError, ErrorCode, PROTOCOL_VERSION, RESPONSE_ERROR, RESPONSE_STATUS,
-    RESPONSE_STOPPED, Request, read_frame, transport::connect, write_frame,
+    ClientError, ControlError, ControlStream, ErrorCode, PROTOCOL_VERSION, RESPONSE_ERROR,
+    RESPONSE_STATUS, RESPONSE_STOPPED, Request, read_frame, transport::connect, write_frame,
 };
-use tokio::net::UnixStream;
 use tokio::time::timeout;
 
 const OLDEST_PROTOCOL: u32 = 21;
@@ -39,7 +38,7 @@ struct Identity {
 }
 
 pub(super) struct LocalPeer {
-    stream: UnixStream,
+    stream: ControlStream,
     version: u32,
 }
 
