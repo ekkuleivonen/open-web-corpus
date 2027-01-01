@@ -547,6 +547,14 @@ fn lock_older(data: &Path) -> Result<Vec<File>, String> {
     Ok(locks)
 }
 
+fn install_trash_prefix(has_handover: bool, has_stage: bool) -> &'static str {
+    if has_handover && !has_stage {
+        STAGE_PREFIX
+    } else {
+        ".owc-deleting"
+    }
+}
+
 pub async fn install(
     data: &Path,
     reviewed: Option<&Found>,
@@ -563,11 +571,7 @@ pub async fn install(
     }
     let _older = lock_older(data)?;
     let trash = tempfile::Builder::new()
-        .prefix(if handover.is_some() {
-            STAGE_PREFIX
-        } else {
-            ".owc-deleting"
-        })
+        .prefix(install_trash_prefix(handover.is_some(), stage.is_some()))
         .tempdir_in(data)
         .map_err(|e| e.to_string())?;
     let (_lock, announced) = match reviewed {
@@ -1145,7 +1149,7 @@ mod tests {
         assert_eq!(fs::read(peer.join("keep.txt")).unwrap(), b"important");
 
         let trash2 = tempfile::Builder::new()
-            .prefix(".owc-deleting")
+            .prefix(install_trash_prefix(true, true))
             .tempdir_in(data.path())
             .unwrap();
         let trash2_path = trash2.path().to_path_buf();
@@ -1170,6 +1174,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err2.contains("is now in"), "{err2}");
+        recover_staged_solo_locked(data.path()).unwrap();
         assert_eq!(
             fs::read(trash2_path.join("peer").join("keep.txt")).unwrap(),
             b"important"
