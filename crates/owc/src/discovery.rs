@@ -7,12 +7,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
 use futures::StreamExt;
+use hyper_util::client::proxy::matcher::Matcher;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey, Watcher,
     address_lookup::memory::MemoryLookup,
     endpoint::{BindError, Builder, presets},
     protocol::Router,
+    tls::CaTlsConfig,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
 use owc_control::{Contribution, MoveStatus, PROTOCOL_VERSION, StatusInfo, reports::Connection};
@@ -138,6 +141,37 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
     Ok(endpoint)
 }
 
+fn system_proxy_url() -> Option<url::Url> {
+    system_proxy_url_from(&Matcher::from_system())
+}
+
+fn escape_percent(raw: &str) -> String {
+    raw.replace('%', "%25")
+}
+
+fn system_proxy_url_from(matcher: &Matcher) -> Option<url::Url> {
+    let relays = iroh::defaults::prod::default_relay_map();
+    let intercept = relays.urls::<Vec<_>>().into_iter().find_map(|relay_url| {
+        let host = relay_url.host_str()?.trim_end_matches('.');
+        let probe: http::Uri = format!("https://{host}/").parse().ok()?;
+        matcher.intercept(&probe)
+    })?;
+    if !matches!(intercept.uri().scheme_str(), Some("http" | "https")) {
+        return None;
+    }
+    let mut url = url::Url::parse(&intercept.uri().to_string()).ok()?;
+    if let Some(auth) = intercept.basic_auth().and_then(|value| value.to_str().ok())
+        && let Some(encoded) = auth.strip_prefix("Basic ")
+        && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(encoded)
+        && let Ok(decoded) = String::from_utf8(raw)
+        && let Some((user, pass)) = decoded.split_once(':')
+    {
+        let _ = url.set_username(&escape_percent(user));
+        let _ = url.set_password((!pass.is_empty()).then(|| escape_percent(pass)).as_deref());
+    }
+    Some(url)
+}
+
 impl Discovery {
     pub async fn start(
         dir: &Path,
@@ -148,12 +182,16 @@ impl Discovery {
         let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
         let direct_only = solo || std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let admission = Admission::default();
+        let proxy_url = (!direct_only).then(system_proxy_url).flatten();
         let endpoint = bind(dir, || {
-            let builder = if direct_only {
+            let mut builder = if direct_only {
                 Endpoint::builder(presets::Minimal)
             } else {
-                Endpoint::builder(presets::N0)
+                Endpoint::builder(presets::N0).ca_tls_config(CaTlsConfig::system())
             };
+            if let Some(proxy) = &proxy_url {
+                builder = builder.proxy_url(proxy.clone());
+            }
             let transport = iroh::endpoint::QuicTransportConfig::builder()
                 .mtu_discovery_config(None)
                 .build();

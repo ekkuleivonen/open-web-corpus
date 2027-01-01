@@ -9,7 +9,6 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{StopReason, ToolCallStatus};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{CODEX_HARNESS_ID, format_harness_error};
@@ -299,7 +298,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
         let _ = events_tx.send(SessionEvent::Closed);
         return;
     }
-    let mut command = Command::new(&cfg.cli);
+    let mut command = crate::shell_path::cli_command(&cfg.cli);
     command.args([
         "app-server",
         "--disable",

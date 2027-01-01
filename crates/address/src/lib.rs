@@ -11,6 +11,14 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
+pub fn is_local_domain(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+}
+
 const NOT_PUBLIC_V4: [(Ipv4Addr, u8); 18] = [
     (Ipv4Addr::new(0, 0, 0, 0), 8),
     (Ipv4Addr::new(10, 0, 0, 0), 8),
@@ -145,6 +153,22 @@ mod tests {
             "2620:4f:8000::1",
         ] {
             assert!(!public(ip), "{ip} should not be public");
+        }
+    }
+
+    #[test]
+    fn local_domains_are_recognised() {
+        for host in [
+            "localhost",
+            "LOCALHOST.",
+            "app.localhost",
+            "printer.local",
+            "metadata.google.internal",
+        ] {
+            assert!(is_local_domain(host), "{host} should be local");
+        }
+        for host in ["example.com", "notlocalhost.com", "local.example.org"] {
+            assert!(!is_local_domain(host), "{host} should not be local");
         }
     }
 }

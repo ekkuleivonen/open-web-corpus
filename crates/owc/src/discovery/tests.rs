@@ -858,3 +858,143 @@ async fn routine_quic_initial_noise_is_quiet_while_admission_failures_still_warn
     peer.shutdown().await;
     Ok(())
 }
+
+#[test]
+fn system_proxy_url_reads_http_https_credentials_and_respects_no_proxy() {
+    let direct = Matcher::builder().build();
+    assert_eq!(system_proxy_url_from(&direct), None);
+
+    let with_auth = Matcher::builder()
+        .https("http://priya:a%2541b%3Asec@proxy.corp:8080")
+        .build();
+    let parsed = system_proxy_url_from(&with_auth).unwrap();
+    assert_eq!(parsed.scheme(), "http");
+    assert_eq!(parsed.host_str(), Some("proxy.corp"));
+    assert_eq!(parsed.port(), Some(8080));
+    assert_eq!(parsed.username(), "priya");
+    assert_eq!(parsed.password(), Some("a%2541b%3Asec"));
+
+    let bypassed = Matcher::builder()
+        .https("http://proxy.corp:8080")
+        .no("relay.n0.iroh.link")
+        .build();
+    assert_eq!(system_proxy_url_from(&bypassed), None);
+
+    let bypassed_root = Matcher::builder()
+        .https("http://proxy.corp:8080")
+        .no("iroh.link")
+        .build();
+    assert_eq!(system_proxy_url_from(&bypassed_root), None);
+
+    let socks = Matcher::builder().https("socks5://proxy.corp:1080").build();
+    assert_eq!(system_proxy_url_from(&socks), None);
+}
+
+#[tokio::test]
+async fn relayed_peer_connects_through_http_connect_proxy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use iroh::RelayMode;
+    use owc_control::reports::Connection;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let (relays, _, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let connects = Arc::new(AtomicUsize::new(0));
+    let proxy_connects = Arc::clone(&connects);
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let connects = Arc::clone(&proxy_connects);
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(1024);
+                let mut chunk = [0u8; 1024];
+                let head_end = loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                    let Ok(n) = client.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                };
+                let remainder = buf.split_off(head_end + 4);
+                let Ok(head) = std::str::from_utf8(&buf) else {
+                    return;
+                };
+                let Some(line) = head.split("\r\n").next() else {
+                    return;
+                };
+                let mut parts = line.split_whitespace();
+                if parts.next() != Some("CONNECT") {
+                    return;
+                }
+                let Some(target) = parts.next() else {
+                    return;
+                };
+                let Ok(mut upstream) = TcpStream::connect(target).await else {
+                    return;
+                };
+                connects.fetch_add(1, Ordering::Relaxed);
+                if client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if !remainder.is_empty() && upstream.write_all(&remainder).await.is_err() {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    let proxy_url: url::Url = format!("http://{proxy_addr}").parse().unwrap();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let hub_builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Custom(relays.clone()))
+        .ca_tls_config(CaTlsConfig::insecure_skip_verify());
+    let hub = Discovery::with_builder(dirs[0].path(), Network::new(None).unwrap(), hub_builder)
+        .await
+        .unwrap();
+    hub.router.endpoint().online().await;
+
+    let proxied_builder = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Custom(relays))
+        .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+        .proxy_url(proxy_url);
+    let proxied = Discovery::with_builder(
+        dirs[1].path(),
+        Network::join(&hub.invite()).unwrap().network,
+        proxied_builder,
+    )
+    .await
+    .unwrap();
+    proxied.router.endpoint().online().await;
+
+    let expected = BTreeMap::from([(
+        proxied.router.endpoint().id().to_string(),
+        Connection::Relayed,
+    )]);
+    let check = timeout(Duration::from_secs(30), async {
+        while hub.connections().await != expected {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    tokio::select! {
+        result = hub.exchange(dirs[0].path()) => panic!("hub exited: {result:?}"),
+        result = proxied.exchange(dirs[1].path()) => panic!("proxied peer exited: {result:?}"),
+        result = check => result.unwrap(),
+    }
+    assert!(connects.load(Ordering::Relaxed) >= 1);
+    hub.shutdown().await;
+    proxied.shutdown().await;
+    proxy_task.abort();
+}

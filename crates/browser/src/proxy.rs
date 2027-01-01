@@ -1,7 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,6 +9,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::Result;
+use hyper_util::client::proxy::matcher::Matcher;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
@@ -90,6 +91,22 @@ pub struct ProxyOptions {
     pub lookup: Arc<dyn ProxyLookup>,
     pub max_transfer_bytes: u64,
     pub restrict_connect_ports: bool,
+    pub use_system_proxy: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum UpstreamMode {
+    Direct,
+    System,
+    #[cfg(test)]
+    Fixed(Arc<Matcher>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpstreamProxy {
+    host: String,
+    port: u16,
+    basic_auth: Option<String>,
 }
 
 struct ProxyState {
@@ -97,6 +114,7 @@ struct ProxyState {
     lookup: Arc<dyn ProxyLookup>,
     max_transfer_bytes: u64,
     restrict_connect_ports: bool,
+    upstream: UpstreamMode,
     bytes_transferred: AtomicU64,
     transfer_capped: AtomicBool,
     capped_notify: Notify,
@@ -106,6 +124,18 @@ struct ProxyState {
 impl ProxyState {
     fn allows_connect_port(&self, port: u16) -> bool {
         allows_connect_port(port, self.restrict_connect_ports)
+    }
+
+    fn upstream_proxy_for(&self, scheme: &str, host: &str, port: u16) -> Option<UpstreamProxy> {
+        match &self.upstream {
+            UpstreamMode::Direct => None,
+            UpstreamMode::System => {
+                let matcher = Matcher::from_system();
+                upstream_proxy_from(&matcher, scheme, host, port)
+            }
+            #[cfg(test)]
+            UpstreamMode::Fixed(matcher) => upstream_proxy_from(matcher, scheme, host, port),
+        }
     }
 
     fn is_capped(&self) -> bool {
@@ -150,11 +180,29 @@ impl LoopbackProxy {
             lookup,
             max_transfer_bytes,
             restrict_connect_ports,
+            use_system_proxy: false,
         })
         .await
     }
 
     pub async fn start_with_options(options: ProxyOptions) -> Result<Self> {
+        let upstream = if options.use_system_proxy {
+            UpstreamMode::System
+        } else {
+            UpstreamMode::Direct
+        };
+        Self::start_inner(options, upstream).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn start_with_matcher(
+        options: ProxyOptions,
+        matcher: Arc<Matcher>,
+    ) -> Result<Self> {
+        Self::start_inner(options, UpstreamMode::Fixed(matcher)).await
+    }
+
+    async fn start_inner(options: ProxyOptions, upstream: UpstreamMode) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let state = Arc::new(ProxyState {
@@ -162,6 +210,7 @@ impl LoopbackProxy {
             lookup: options.lookup,
             max_transfer_bytes: options.max_transfer_bytes,
             restrict_connect_ports: options.restrict_connect_ports,
+            upstream,
             bytes_transferred: AtomicU64::new(0),
             transfer_capped: AtomicBool::new(false),
             capped_notify: Notify::new(),
@@ -310,6 +359,40 @@ enum ResolveOutcome {
     LookupFailed,
 }
 
+fn format_authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn upstream_proxy_from(
+    matcher: &Matcher,
+    scheme: &str,
+    host: &str,
+    port: u16,
+) -> Option<UpstreamProxy> {
+    let authority = format_authority(host, port);
+    let uri: http::Uri = format!("{scheme}://{authority}/").parse().ok()?;
+    let intercept = matcher.intercept(&uri)?;
+    if intercept.uri().scheme_str() != Some("http") {
+        return None;
+    }
+    let proxy_host = intercept.uri().host()?.to_owned();
+    let proxy_port = intercept.uri().port_u16().unwrap_or(80);
+    let basic_auth = intercept
+        .basic_auth()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.contains('\r') && !value.contains('\n'))
+        .map(str::to_owned);
+    Some(UpstreamProxy {
+        host: proxy_host,
+        port: proxy_port,
+        basic_auth,
+    })
+}
+
 async fn resolve_and_check(host: &str, port: u16, state: &ProxyState) -> ResolveOutcome {
     let Ok(addrs) = tokio::time::timeout(CONNECT_TIMEOUT, state.lookup.lookup(host, port)).await
     else {
@@ -328,6 +411,29 @@ async fn resolve_and_check(host: &str, port: u16, state: &ProxyState) -> Resolve
     }
 }
 
+async fn check_proxied_target(host: &str, port: u16, state: &ProxyState) -> ResolveOutcome {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return if state.policy.allows(SocketAddr::new(ip, port)) {
+            ResolveOutcome::Allowed(Vec::new())
+        } else {
+            ResolveOutcome::Refused
+        };
+    }
+    if owc_address::is_local_domain(host) {
+        return ResolveOutcome::Refused;
+    }
+    match tokio::time::timeout(CONNECT_TIMEOUT, state.lookup.lookup(host, port)).await {
+        Ok(Ok(addrs)) if !addrs.is_empty() => {
+            if addrs.iter().all(|&addr| state.policy.allows(addr)) {
+                ResolveOutcome::Allowed(addrs)
+            } else {
+                ResolveOutcome::Refused
+            }
+        }
+        _ => ResolveOutcome::Allowed(Vec::new()),
+    }
+}
+
 async fn connect_any(addrs: &[SocketAddr]) -> Option<TcpStream> {
     for &addr in addrs {
         if let Ok(Ok(stream)) =
@@ -337,6 +443,45 @@ async fn connect_any(addrs: &[SocketAddr]) -> Option<TcpStream> {
         }
     }
     None
+}
+
+async fn connect_upstream_proxy(proxy: &UpstreamProxy) -> Option<TcpStream> {
+    let host = proxy
+        .host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(&proxy.host);
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, proxy.port)))
+            .await
+            .ok()?
+            .ok()?
+            .collect();
+    connect_any(&addrs).await
+}
+
+async fn connect_via_upstream_proxy(
+    proxy: &UpstreamProxy,
+    host: &str,
+    port: u16,
+) -> Option<(TcpStream, Vec<u8>)> {
+    let mut stream = connect_upstream_proxy(proxy).await?;
+    let authority = format_authority(host, port);
+    let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(auth) = &proxy.basic_auth {
+        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    }
+    req.push_str("\r\n");
+    tokio::time::timeout(IO_TIMEOUT, stream.write_all(req.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    let mut buf = Vec::with_capacity(2048);
+    let head = read_head_with_buf(&mut stream, &mut buf).await.ok()??;
+    if !matches!(parse_status_code(&head), Some(200..=299)) {
+        return None;
+    }
+    Some((stream, buf))
 }
 
 async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -512,27 +657,54 @@ async fn handle_connection(
             let _ = client.shutdown().await;
             return Ok(());
         }
-        let addrs = match resolve_and_check(&host, port, &state).await {
-            ResolveOutcome::Allowed(addrs) => addrs,
-            ResolveOutcome::Refused => {
-                state.blocked_requests.fetch_add(1, Ordering::Relaxed);
-                let _ = client.write_all(RESP_403).await;
-                let _ = client.shutdown().await;
-                return Ok(());
-            }
-            ResolveOutcome::LookupFailed => {
-                let _ = client.write_all(RESP_502).await;
-                let _ = client.shutdown().await;
-                return Ok(());
-            }
-        };
-        let Some(upstream) = connect_any(&addrs).await else {
-            let _ = client.write_all(RESP_502).await;
-            let _ = client.shutdown().await;
-            return Ok(());
-        };
+        let (upstream, upstream_remainder) =
+            if let Some(proxy) = state.upstream_proxy_for("https", &host, port) {
+                if matches!(
+                    check_proxied_target(&host, port, &state).await,
+                    ResolveOutcome::Refused
+                ) {
+                    state.blocked_requests.fetch_add(1, Ordering::Relaxed);
+                    let _ = client.write_all(RESP_403).await;
+                    let _ = client.shutdown().await;
+                    return Ok(());
+                }
+                let Some(pair) = connect_via_upstream_proxy(&proxy, &host, port).await else {
+                    let _ = client.write_all(RESP_502).await;
+                    let _ = client.shutdown().await;
+                    return Ok(());
+                };
+                pair
+            } else {
+                let addrs = match resolve_and_check(&host, port, &state).await {
+                    ResolveOutcome::Allowed(addrs) => addrs,
+                    ResolveOutcome::Refused => {
+                        state.blocked_requests.fetch_add(1, Ordering::Relaxed);
+                        let _ = client.write_all(RESP_403).await;
+                        let _ = client.shutdown().await;
+                        return Ok(());
+                    }
+                    ResolveOutcome::LookupFailed => {
+                        let _ = client.write_all(RESP_502).await;
+                        let _ = client.shutdown().await;
+                        return Ok(());
+                    }
+                };
+                let Some(upstream) = connect_any(&addrs).await else {
+                    let _ = client.write_all(RESP_502).await;
+                    let _ = client.shutdown().await;
+                    return Ok(());
+                };
+                (upstream, Vec::new())
+            };
         let mut capped = CappedStream::new(upstream, Arc::clone(&state));
         client.write_all(RESP_200_CONNECT).await?;
+        if !upstream_remainder.is_empty() {
+            if !state.record_bytes(upstream_remainder.len() as u64) {
+                let _ = client.shutdown().await;
+                return Ok(());
+            }
+            client.write_all(&upstream_remainder).await?;
+        }
         if !remainder.is_empty() {
             capped.write_all(&remainder).await?;
         }
@@ -582,10 +754,21 @@ async fn handle_connection(
         origin_target.push_str(query);
     }
 
+    let upstream_proxy = state.upstream_proxy_for("http", lookup_host, port);
+    let request_target = if upstream_proxy.is_some() {
+        if port == 80 {
+            format!("http://{raw_host}{origin_target}")
+        } else {
+            format!("http://{raw_host}:{port}{origin_target}")
+        }
+    } else {
+        origin_target
+    };
+
     let mut out = String::with_capacity(head.len() + 64);
     out.push_str(method);
     out.push(' ');
-    out.push_str(&origin_target);
+    out.push_str(&request_target);
     out.push_str(" HTTP/1.1\r\n");
 
     let mut has_host = false;
@@ -675,27 +858,52 @@ async fn handle_connection(
     } else {
         out.push_str(&format!("Host: {raw_host}:{port}\r\n"));
     }
+    if let Some(auth) = upstream_proxy
+        .as_ref()
+        .and_then(|proxy| proxy.basic_auth.as_deref())
+    {
+        out.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
+    }
     out.push_str("Connection: close\r\n\r\n");
 
-    let addrs = match resolve_and_check(lookup_host, port, &state).await {
-        ResolveOutcome::Allowed(addrs) => addrs,
-        ResolveOutcome::Refused => {
+    let upstream = if let Some(proxy) = &upstream_proxy {
+        if matches!(
+            check_proxied_target(lookup_host, port, &state).await,
+            ResolveOutcome::Refused
+        ) {
             state.blocked_requests.fetch_add(1, Ordering::Relaxed);
             let _ = client.write_all(RESP_403).await;
             let _ = client.shutdown().await;
             return Ok(());
         }
-        ResolveOutcome::LookupFailed => {
+        let Some(upstream) = connect_upstream_proxy(proxy).await else {
             let _ = client.write_all(RESP_502).await;
             let _ = client.shutdown().await;
             return Ok(());
-        }
-    };
+        };
+        upstream
+    } else {
+        let addrs = match resolve_and_check(lookup_host, port, &state).await {
+            ResolveOutcome::Allowed(addrs) => addrs,
+            ResolveOutcome::Refused => {
+                state.blocked_requests.fetch_add(1, Ordering::Relaxed);
+                let _ = client.write_all(RESP_403).await;
+                let _ = client.shutdown().await;
+                return Ok(());
+            }
+            ResolveOutcome::LookupFailed => {
+                let _ = client.write_all(RESP_502).await;
+                let _ = client.shutdown().await;
+                return Ok(());
+            }
+        };
 
-    let Some(upstream) = connect_any(&addrs).await else {
-        let _ = client.write_all(RESP_502).await;
-        let _ = client.shutdown().await;
-        return Ok(());
+        let Some(upstream) = connect_any(&addrs).await else {
+            let _ = client.write_all(RESP_502).await;
+            let _ = client.shutdown().await;
+            return Ok(());
+        };
+        upstream
     };
 
     let mut capped = CappedStream::new(upstream, Arc::clone(&state));
@@ -1354,6 +1562,7 @@ mod tests {
             lookup,
             max_transfer_bytes: 1024 * 1024,
             restrict_connect_ports: true,
+            use_system_proxy: false,
         })
         .await
         .unwrap();
@@ -1379,5 +1588,110 @@ mod tests {
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"pong");
         assert_eq!(proxy.blocked_requests(), 1);
+    }
+
+    struct FailingLookup;
+
+    impl ProxyLookup for FailingLookup {
+        fn lookup<'a>(&'a self, _host: &'a str, _port: u16) -> LookupFuture<'a> {
+            Box::pin(async { Err(io::Error::new(io::ErrorKind::NotFound, "no local dns")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_http_proxy_chaining_forwards_connect_and_http_while_refusing_private_targets()
+    {
+        let corp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let corp_addr = corp.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = corp.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let Ok(Some((head, _))) = read_head(&mut stream).await else {
+                        return;
+                    };
+                    let head_str = std::str::from_utf8(&head).unwrap_or("");
+                    if head_str.starts_with("CONNECT example.com:443 HTTP/1.1\r\n")
+                        && head_str.contains("Proxy-Authorization: Basic ")
+                    {
+                        let _ = stream.write_all(RESP_200_CONNECT).await;
+                        let mut ping = [0u8; 4];
+                        if stream.read_exact(&mut ping).await.is_ok() {
+                            let _ = stream.write_all(b"pong").await;
+                        }
+                    } else if head_str.starts_with("GET http://example.com/hello HTTP/1.1\r\n")
+                        && head_str.contains("Proxy-Authorization: Basic ")
+                    {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nworld",
+                            )
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let matcher = Arc::new(
+            Matcher::builder()
+                .all(format!("http://priya:secret@{corp_addr}"))
+                .build(),
+        );
+        let proxy = LoopbackProxy::start_inner(
+            ProxyOptions {
+                policy: AddressPolicy::PublicOnly,
+                lookup: Arc::new(FailingLookup),
+                max_transfer_bytes: 1024 * 1024,
+                restrict_connect_ports: true,
+                use_system_proxy: true,
+            },
+            UpstreamMode::Fixed(matcher),
+        )
+        .await
+        .unwrap();
+
+        let refused_ip = send_raw_request(
+            proxy.addr(),
+            b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+        )
+        .await;
+        assert!(
+            refused_ip.starts_with("HTTP/1.1 403 Forbidden"),
+            "{refused_ip}"
+        );
+
+        let refused_local = send_raw_request(
+            proxy.addr(),
+            b"GET http://localhost/secret HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(
+            refused_local.starts_with("HTTP/1.1 403 Forbidden"),
+            "{refused_local}"
+        );
+        assert_eq!(proxy.blocked_requests(), 2);
+
+        let mut client = TcpStream::connect(proxy.addr()).await.unwrap();
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut head = [0u8; RESP_200_CONNECT.len()];
+        client.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, RESP_200_CONNECT);
+        client.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+
+        let http_reply = send_raw_request(
+            proxy.addr(),
+            b"GET http://example.com/hello HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        )
+        .await;
+        assert!(http_reply.starts_with("HTTP/1.1 200 OK"), "{http_reply}");
+        assert!(http_reply.ends_with("world"), "{http_reply}");
     }
 }

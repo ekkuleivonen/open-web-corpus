@@ -45,6 +45,21 @@ fn probe_lock() -> &'static Mutex<()> {
     PROBE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+pub(crate) fn cli_command(program: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(not(windows))]
+pub(crate) fn cli_command(program: &Path) -> tokio::process::Command {
+    tokio::process::Command::new(program)
+}
+
 #[cfg(unix)]
 pub(crate) fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -66,6 +81,24 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
         let ext = ext.to_ascii_lowercase();
         matches!(ext.as_str(), "exe" | "cmd" | "bat" | "com")
     })
+}
+
+pub(crate) fn resolve_executable_path(path: &Path) -> Option<PathBuf> {
+    if is_executable_file(path) {
+        return Some(path.to_path_buf());
+    }
+    #[cfg(windows)]
+    if path.extension().is_none() {
+        for ext in [".exe", ".cmd", ".bat", ".com"] {
+            let mut raw = path.as_os_str().to_os_string();
+            raw.push(ext);
+            let candidate = PathBuf::from(raw);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -380,8 +413,18 @@ fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
             dirs.push(home.join(rel));
         }
         #[cfg(windows)]
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(PathBuf::from(appdata).join("npm"));
+        {
+            for rel in [".claude/bin", ".volta/bin", "scoop/shims"] {
+                dirs.push(home.join(rel));
+            }
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                dirs.push(PathBuf::from(appdata).join("npm"));
+            }
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                let local = PathBuf::from(local);
+                dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+                dirs.push(local.join("Programs").join("Claude"));
+            }
         }
         dirs.extend(t3_code_antigravity_dir(home));
     }
@@ -442,29 +485,18 @@ pub(crate) fn find_executable_in_path(name: &str, path_env: &OsStr) -> Option<Pa
         if !dir.is_absolute() {
             continue;
         }
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        if Path::new(name).extension().is_none() {
-            for ext in ["exe", "cmd", "bat", "com"] {
-                let with_ext = dir.join(format!("{name}.{ext}"));
-                if is_executable_file(&with_ext) {
-                    return Some(with_ext);
-                }
-            }
+        if let Some(found) = resolve_executable_path(&dir.join(name)) {
+            return Some(found);
         }
     }
     None
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn extract_marked_path_ignores_shell_banner_noise() {
         let noisy = format!(
@@ -477,6 +509,7 @@ mod tests {
         assert_eq!(extract_marked_path("no markers here"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_capture_command_handles_posix_fish_and_nu() {
         assert!(shell_capture_command("/bin/zsh").contains("\"$PATH\""));
@@ -486,25 +519,27 @@ mod tests {
 
     #[test]
     fn merge_paths_preserves_order_and_deduplicates() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let third = tempfile::tempdir().unwrap();
+        let fourth = tempfile::tempdir().unwrap();
+        let fifth = tempfile::tempdir().unwrap();
+        let inherited = std::env::join_paths([first.path(), second.path()]).unwrap();
+        let probed = std::env::join_paths([third.path(), first.path(), fourth.path()]).unwrap();
         let merged = merge_paths(
-            Some(OsStr::new("/usr/bin:/bin")),
-            Some(OsStr::new(
-                "/opt/homebrew/bin:/usr/bin:/Users/test/.local/bin",
-            )),
-            &[
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ],
+            Some(inherited.as_os_str()),
+            Some(probed.as_os_str()),
+            &[third.path().to_path_buf(), fifth.path().to_path_buf()],
         );
         let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
         assert_eq!(
             dirs,
             vec![
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("/bin"),
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/Users/test/.local/bin"),
-                PathBuf::from("/usr/local/bin"),
+                first.path().to_path_buf(),
+                second.path().to_path_buf(),
+                third.path().to_path_buf(),
+                fourth.path().to_path_buf(),
+                fifth.path().to_path_buf(),
             ]
         );
     }
@@ -514,6 +549,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let os = if cfg!(target_os = "macos") {
             "darwin"
+        } else if cfg!(target_os = "windows") {
+            "win32"
         } else {
             "linux"
         };
@@ -551,9 +588,20 @@ mod tests {
     #[test]
     fn find_executable_in_path_skips_relative_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("demo-cli");
-        fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.path().join("demo-cli");
+            fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        #[cfg(windows)]
+        let bin = {
+            let bin = dir.path().join("demo-cli.cmd");
+            fs::write(&bin, b"@echo off\r\nexit /b 0\r\n").unwrap();
+            bin
+        };
 
         assert_eq!(find_executable_in_path("demo-cli", OsStr::new(".")), None);
         assert_eq!(
@@ -562,8 +610,58 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_executable_resolution_prefers_exe_over_cmd_and_rejects_non_executables() {
+        let dir = tempfile::tempdir().unwrap();
+        let txt = dir.path().join("notes.txt");
+        let bare = dir.path().join("bare");
+        fs::write(&txt, b"text").unwrap();
+        fs::write(&bare, b"plain").unwrap();
+        assert!(!is_executable_file(&txt));
+        assert!(!is_executable_file(&bare));
+        assert_eq!(
+            find_executable_in_path("bare", dir.path().as_os_str()),
+            None
+        );
+
+        let cmd = dir.path().join("tool.cmd");
+        fs::write(&cmd, b"@echo off\r\n").unwrap();
+        assert_eq!(
+            find_executable_in_path("tool", dir.path().as_os_str()),
+            Some(cmd.clone())
+        );
+        assert_eq!(resolve_executable_path(&dir.path().join("tool")), Some(cmd));
+
+        let exe = dir.path().join("tool.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(
+            find_executable_in_path("tool", dir.path().as_os_str()),
+            Some(exe.clone())
+        );
+        assert_eq!(resolve_executable_path(&dir.path().join("tool")), Some(exe));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cli_command_runs_cmd_shim_silently_over_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("hello.cmd");
+        fs::write(&shim, b"@echo off\r\necho ok-%1\r\n").unwrap();
+        let output = cli_command(&shim)
+            .arg("win")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok-win");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn probe_shell_returns_fast_when_background_child_keeps_stdout_open_and_times_out_slow_shell() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bg_shell = dir.path().join("bg_shell");
         fs::write(

@@ -5,7 +5,7 @@ use std::str::FromStr;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use serde::Serialize;
 
-use crate::shell_path::{effective_path, find_executable_in_path, is_executable_file};
+use crate::shell_path::{effective_path, find_executable_in_path, resolve_executable_path};
 
 pub const CLAUDE_HARNESS_ID: &str = "claude";
 pub const CODEX_HARNESS_ID: &str = "codex";
@@ -60,9 +60,82 @@ fn find_pi_cli(path_env: &OsString) -> Option<PathBuf> {
     find_executable_in_path("pi", path_env)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_windows_args(input: &str) -> Result<Vec<String>, ()> {
+    let mut args = Vec::new();
+    let mut chars = input.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut arg = String::new();
+        let mut in_quotes = false;
+        while let Some(c) = chars.next() {
+            if !in_quotes && c.is_whitespace() {
+                break;
+            }
+            if c == '\\' {
+                let mut slashes = 1usize;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    slashes += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    for _ in 0..(slashes / 2) {
+                        arg.push('\\');
+                    }
+                    chars.next();
+                    if slashes % 2 == 1 {
+                        arg.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                } else {
+                    for _ in 0..slashes {
+                        arg.push('\\');
+                    }
+                }
+            } else if c == '"' {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    chars.next();
+                    arg.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            } else {
+                arg.push(c);
+            }
+        }
+        if in_quotes {
+            return Err(());
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+fn parse_acp_agent(command: &str) -> Result<AcpAgent, ()> {
+    let trimmed = command.trim();
+    if trimmed.starts_with('{') {
+        return AcpAgent::from_str(trimmed).map_err(|_| ());
+    }
+    #[cfg(windows)]
+    {
+        let parts = split_windows_args(trimmed)?;
+        AcpAgent::from_args(parts).map_err(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        AcpAgent::from_str(trimmed).map_err(|_| ())
+    }
+}
+
 fn safe_override_label(raw: &str) -> (String, String, bool) {
     let trimmed = raw.trim();
-    let executable = if trimmed.starts_with('{') {
+    let executable = if let Ok(agent) = parse_acp_agent(trimmed) {
+        Some(agent.config().command().to_string_lossy().into_owned())
+    } else if trimmed.starts_with('{') {
         serde_json::from_str::<serde_json::Value>(trimmed)
             .ok()
             .and_then(|v| v.get("command")?.as_str().map(str::to_owned))
@@ -75,11 +148,17 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
         .and_then(|name| name.to_str())
         .unwrap_or("custom AI harness");
     let lower = basename.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".com"))
+        .unwrap_or(&lower);
     if lower.contains("claude") {
         ("Claude Code".to_owned(), CLAUDE_HARNESS_ID.to_owned(), true)
     } else if lower.contains("codex") {
         ("Codex".to_owned(), CODEX_HARNESS_ID.to_owned(), false)
-    } else if lower.contains("antigravity") || lower == "agy" {
+    } else if lower.contains("antigravity") || stem == "agy" {
         (
             "Antigravity".to_owned(),
             ANTIGRAVITY_HARNESS_ID.to_owned(),
@@ -90,18 +169,20 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
     }
 }
 
-fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
+fn resolve_override_executable(cfg: &AcpAgentConfig, path_env: &OsString) -> Option<PathBuf> {
     let cmd = cfg.command();
     if cmd.components().count() > 1 || cmd.is_absolute() {
-        return is_executable_file(cmd);
+        return resolve_executable_path(cmd);
     }
-    let Some(name) = cmd.to_str() else {
-        return false;
-    };
+    let name = cmd.to_str()?;
     if let Some(explicit_path) = cfg.environment().get("PATH") {
-        return find_executable_in_path(name, &OsString::from(explicit_path)).is_some();
+        return find_executable_in_path(name, &OsString::from(explicit_path));
     }
-    find_executable_in_path(name, path_env).is_some()
+    find_executable_in_path(name, path_env)
+}
+
+fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
+    resolve_override_executable(cfg, path_env).is_some()
 }
 
 pub fn detect_harnesses(_data_dir: &Path, agent_override: Option<&str>) -> Vec<HarnessInfo> {
@@ -130,7 +211,7 @@ pub(crate) fn detect_harnesses_in_path(
 
     if let Some((command, source_detail)) = explicit {
         let (display_name, _, is_claude) = safe_override_label(&command);
-        let (available, detail) = match AcpAgent::from_str(&command) {
+        let (available, detail) = match parse_acp_agent(&command) {
             Ok(agent) => {
                 let cfg = agent.into_config();
                 if override_executable_available(&cfg, path_env) {
@@ -311,9 +392,20 @@ pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, Str
 
 fn plan_custom(command: &str, path_env: &OsString) -> Result<LaunchPlan, String> {
     let (display_name, harness_id, _) = safe_override_label(command);
-    let mut cfg = AcpAgent::from_str(command)
+    let mut cfg = parse_acp_agent(command)
         .map_err(|_| format!("invalid agent command for '{display_name}'"))?
         .into_config();
+    if let Some(resolved) = resolve_override_executable(&cfg, path_env)
+        && resolved != cfg.command()
+    {
+        cfg = AcpAgentConfig::new(resolved)
+            .args(cfg.arguments().iter().cloned())
+            .envs(
+                cfg.environment()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+    }
     if !cfg.environment().contains_key("PATH") {
         let path_str = path_env.to_string_lossy().into_owned();
         if !path_str.is_empty() {
@@ -429,17 +521,78 @@ pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) 
     format_harness_error(&text, harness_id)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
     fn write_exe(dir: &Path, name: &str) {
-        let path = dir.join(name);
-        fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let path = dir.join(format!("{name}.cmd"));
+            fs::write(&path, b"@echo off\r\nexit /b 0\r\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn safe_override_label_handles_windows_extensions() {
+        assert_eq!(
+            safe_override_label("agy.exe acp"),
+            (
+                "Antigravity".to_owned(),
+                ANTIGRAVITY_HARNESS_ID.to_owned(),
+                false
+            )
+        );
+        assert_eq!(
+            safe_override_label("agy.cmd acp"),
+            (
+                "Antigravity".to_owned(),
+                ANTIGRAVITY_HARNESS_ID.to_owned(),
+                false
+            )
+        );
+        assert_eq!(
+            safe_override_label("claude.exe --print"),
+            ("Claude Code".to_owned(), CLAUDE_HARNESS_ID.to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn split_windows_args_preserves_backslashes_and_quoted_paths() {
+        assert_eq!(
+            split_windows_args(r"python3 C:\Users\priya\mock_acp.py --flag"),
+            Ok(vec![
+                "python3".to_owned(),
+                r"C:\Users\priya\mock_acp.py".to_owned(),
+                "--flag".to_owned(),
+            ])
+        );
+        assert_eq!(
+            split_windows_args(r#""C:\Program Files\Antigravity\agy.exe" acp --dir "C:\work dir""#),
+            Ok(vec![
+                r"C:\Program Files\Antigravity\agy.exe".to_owned(),
+                "acp".to_owned(),
+                "--dir".to_owned(),
+                r"C:\work dir".to_owned(),
+            ])
+        );
+        assert_eq!(
+            split_windows_args(r#""C:\Program Files\Tool\bin\\" arg"#),
+            Ok(vec![
+                r"C:\Program Files\Tool\bin\".to_owned(),
+                "arg".to_owned(),
+            ])
+        );
+        assert_eq!(split_windows_args(r#""unclosed"#), Err(()));
     }
 
     #[test]
@@ -479,13 +632,27 @@ mod tests {
         assert!(!missing[0].available);
         assert!(missing[0].detail.contains("Executable not found"));
 
-        let LaunchPlan::Acp { agent, .. } = plan_custom("my-acp", &path_env).unwrap() else {
+        let LaunchPlan::Acp { agent, .. } = plan_custom("my-acp --flag", &path_env).unwrap() else {
             panic!("expected Acp plan");
         };
+        #[cfg(unix)]
+        let expected_exe = bin.path().join("my-acp");
+        #[cfg(windows)]
+        let expected_exe = bin.path().join("my-acp.cmd");
+        assert_eq!(agent.config().command(), expected_exe.as_path());
+        assert_eq!(agent.config().arguments(), &["--flag".to_owned()]);
         assert_eq!(
             agent.config().environment().get("PATH").map(String::as_str),
             bin.path().to_str()
         );
+
+        let explicit = bin.path().join("my-acp");
+        let explicit_cmd = format!(r#""{}" --other"#, explicit.display());
+        let LaunchPlan::Acp { agent, .. } = plan_custom(&explicit_cmd, &path_env).unwrap() else {
+            panic!("expected Acp plan");
+        };
+        assert_eq!(agent.config().command(), expected_exe.as_path());
+        assert_eq!(agent.config().arguments(), &["--other".to_owned()]);
     }
 
     #[test]

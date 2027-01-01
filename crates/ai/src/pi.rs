@@ -9,7 +9,6 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{StopReason, ToolCallStatus};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{PI_HARNESS_ID, format_harness_error};
@@ -193,7 +192,7 @@ async fn drive(cfg: PiDriverConfig, ctx: DriverContext) -> Result<(), String> {
         return Err("Pi’s own tools can’t be used in OWC sessions.".into());
     }
     let (_session_dir, extension, prompt) = write_session_files(&cfg.policy, &cfg.instructions)?;
-    let mut child = Command::new(&cfg.cli)
+    let mut child = crate::shell_path::cli_command(&cfg.cli)
         .args(["--mode", "rpc", "--no-session", "--no-approve"])
         .args([
             "--no-extensions",

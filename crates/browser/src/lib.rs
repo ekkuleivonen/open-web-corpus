@@ -10,6 +10,7 @@ use std::io::{BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(not(windows))]
@@ -486,12 +487,27 @@ impl Browsers {
         self.check_with_policy(policy).await
     }
 
+    fn check_proxy_options(policy: AddressPolicy) -> ProxyOptions {
+        let restrict_connect_ports = matches!(policy, AddressPolicy::PublicOnly);
+        ProxyOptions {
+            policy,
+            lookup: Arc::new(SystemLookup),
+            max_transfer_bytes: 20 * 1024 * 1024,
+            restrict_connect_ports,
+            use_system_proxy: true,
+        }
+    }
+
     pub async fn check_with_policy(&self, policy: AddressPolicy) -> Result<Proof> {
         if !self.installed() {
             return Err(NotInstalled.into());
         }
+        let proxy = LoopbackProxy::start_with_options(Self::check_proxy_options(policy)).await?;
+        self.check_with_proxy(proxy).await
+    }
+
+    async fn check_with_proxy(&self, proxy: LoopbackProxy) -> Result<Proof> {
         let folder = self.folder();
-        let proxy = LoopbackProxy::start(policy, 20 * 1024 * 1024).await?;
         let (mut browser, mut handler, _profile) = launch_browser(
             &folder,
             proxy.addr(),
@@ -1610,5 +1626,89 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn browser_check_uses_system_proxy_and_renders_through_upstream_proxy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use hyper_util::client::proxy::matcher::Matcher;
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let opts = Browsers::check_proxy_options(AddressPolicy::PublicOnly);
+        assert!(opts.use_system_proxy);
+        assert!(opts.restrict_connect_ports);
+
+        let home = std::env::var("OWC_BROWSER_HOME").expect("OWC_BROWSER_HOME must be set");
+        let browsers = Browsers {
+            home: PathBuf::from(home),
+            archives: String::new(),
+            pages: vec!["http://check.invalid/ok".to_owned()],
+            allow_no_sandbox: std::env::var("OWC_TEST_NO_SANDBOX").is_ok(),
+        };
+        assert!(
+            browsers.installed(),
+            "browser {} must be installed in OWC_BROWSER_HOME",
+            pin().version
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let hits = Arc::clone(&server_hits);
+                tokio::spawn(async move {
+                    let mut buf = Vec::with_capacity(1024);
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let head = String::from_utf8_lossy(&buf);
+                    let body = "<!doctype html><html><body><h1>Proxy Check OK</h1></body></html>";
+                    if head.starts_with("GET http://check.invalid/ok ") {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let matcher = Arc::new(
+            Matcher::builder()
+                .http(format!("http://{proxy_addr}"))
+                .build(),
+        );
+        let proxy = LoopbackProxy::start_with_matcher(opts, matcher)
+            .await
+            .unwrap();
+        let proof = browsers.check_with_proxy(proxy).await.unwrap();
+        assert!(
+            proof.browser.ends_with(pin().version),
+            "unexpected browser version: {}",
+            proof.browser
+        );
+        assert!(hits.load(Ordering::Relaxed) >= 1);
+        server.abort();
     }
 }

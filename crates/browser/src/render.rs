@@ -76,6 +76,7 @@ pub struct RenderPolicy {
     pub address_policy: AddressPolicy,
     pub restrict_connect_ports: bool,
     pub allow_no_sandbox: bool,
+    pub use_system_proxy: bool,
     pub lookup: Arc<dyn ProxyLookup>,
 }
 
@@ -98,6 +99,7 @@ impl Default for RenderPolicy {
             address_policy: AddressPolicy::PublicOnly,
             restrict_connect_ports: true,
             allow_no_sandbox: false,
+            use_system_proxy: false,
             lookup: Arc::new(SystemLookup),
         }
     }
@@ -519,6 +521,7 @@ impl BrowserRunner {
             lookup: Arc::clone(&self.inner.policy.lookup),
             max_transfer_bytes: u64::MAX,
             restrict_connect_ports: self.inner.policy.restrict_connect_ports,
+            use_system_proxy: self.inner.policy.use_system_proxy,
         })
         .await?;
         let allow_no_sandbox =
@@ -597,6 +600,7 @@ impl BrowserRunner {
             lookup: Arc::clone(&self.inner.policy.lookup),
             max_transfer_bytes: self.inner.policy.max_transfer_bytes,
             restrict_connect_ports: self.inner.policy.restrict_connect_ports,
+            use_system_proxy: self.inner.policy.use_system_proxy,
         })
         .await
         .map_err(RenderAttemptError::Fatal)?;
