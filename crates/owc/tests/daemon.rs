@@ -19,7 +19,6 @@ use owc_control::{
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_store::{Segment, Store, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
-use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -212,7 +211,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut raw = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut raw = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut raw,
         &Request::crawl(CrawlArgs {
@@ -368,7 +367,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut wrong_version = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut wrong_version = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut wrong_version,
         &Request {
@@ -397,7 +396,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         ErrorCode::IncompatibleVersion
     );
 
-    let mut unknown_command = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut unknown_command = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut unknown_command,
         &Request {
@@ -440,7 +439,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         if command != 12 {
             request.fleet = None;
         }
-        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        let mut socket = owc_control::connect(dir.path()).await.unwrap();
         write_frame(&mut socket, &request).await.unwrap();
         let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
         let error = response.error.unwrap();
@@ -453,7 +452,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         Request::fleet("not-an-id".into(), Operation::Inspect),
         missing,
     ] {
-        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        let mut socket = owc_control::connect(dir.path()).await.unwrap();
         write_frame(&mut socket, &request).await.unwrap();
         let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
         assert_eq!(response, Response::fleet(Reply::Rejected));
@@ -564,7 +563,7 @@ async fn stalled_socket_subscriber_receives_the_end() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut stalled = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut stalled = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut stalled,
         &Request::crawl(CrawlArgs {
@@ -1416,7 +1415,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
 
     let mut missing = Request::browser_sandbox(true);
     missing.allow_no_sandbox = None;
-    let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+    let mut raw = owc_control::connect(&data).await.unwrap();
     write_frame(&mut raw, &missing).await.unwrap();
     let invalid: Response = read_frame(&mut raw).await.unwrap().unwrap();
     assert_eq!(
@@ -1545,7 +1544,7 @@ async fn views_control_sql_and_cli_work_end_to_end() {
             req
         },
     ] {
-        let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+        let mut raw = owc_control::connect(&data).await.unwrap();
         write_frame(&mut raw, &missing).await.unwrap();
         let response: Response = read_frame(&mut raw).await.unwrap().unwrap();
         let err = response.error.unwrap();
