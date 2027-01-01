@@ -34,11 +34,15 @@ jobs:
         with:
           key: windows-check-${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - uses: actions/cache@v4
         with:
           path: target/browser
           key: browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/browser/pin.txt') }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --workspace --no-run
       - name: Build and install pinned Windows browser
         shell: pwsh
         run: |
@@ -49,24 +53,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $env:OWC_BROWSER_ARCHIVES = Join-Path $PWD "dist-browser"
           }
-          cargo run -p owc -- browser install
-      - name: Run Windows crate tests
-        run: cargo test -p owc-control -p owc-keys -p owc-logs -p owc-address -p owc-body -p owc-flagger -p owc-parse -p owc-pattern -p owc-ranking
-      - name: Run Windows browser tests
-        shell: pwsh
-        run: |
-          $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
-          cargo test -p owc-browser --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p owc-browser --test render -- sandboxed_check_succeeds_without_no_sandbox spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot
-      - name: Run Windows owc unit and solo-mode tests
+          .\target\debug\owc.exe browser install
+      - name: Run Windows tests
         shell: pwsh
         run: |
           $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
           $env:OWC_DIRECT_ONLY = "1"
-          cargo test -p owc --bin owc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p owc --test solo_mode solo_peer_refuses_networking_and_promotes_in_place
+          cargo nextest run --workspace --no-fail-fast -E 'package(=owc-control) | package(=owc-keys) | package(=owc-logs) | package(=owc-address) | package(=owc-body) | package(=owc-flagger) | package(=owc-parse) | package(=owc-pattern) | package(=owc-ranking) | (package(=owc-browser) & (kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot))) | (package(=owc) & (binary(=owc) | test(=solo_peer_refuses_networking_and_promotes_in_place)))'
 
   test:
     runs-on: ubuntu-latest
