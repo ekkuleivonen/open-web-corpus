@@ -865,20 +865,26 @@ fn system_proxy_url_reads_http_https_credentials_and_respects_no_proxy() {
     assert_eq!(system_proxy_url_from(&direct), None);
 
     let with_auth = Matcher::builder()
-        .https("http://priya:s%3Aecret@proxy.corp:8080")
+        .https("http://priya:a%2541b%3Asec@proxy.corp:8080")
         .build();
     let parsed = system_proxy_url_from(&with_auth).unwrap();
     assert_eq!(parsed.scheme(), "http");
     assert_eq!(parsed.host_str(), Some("proxy.corp"));
     assert_eq!(parsed.port(), Some(8080));
     assert_eq!(parsed.username(), "priya");
-    assert_eq!(parsed.password(), Some("s%3Aecret"));
+    assert_eq!(parsed.password(), Some("a%2541b%3Asec"));
 
     let bypassed = Matcher::builder()
         .https("http://proxy.corp:8080")
-        .no("iroh.link")
+        .no("relay.n0.iroh.link")
         .build();
     assert_eq!(system_proxy_url_from(&bypassed), None);
+
+    let bypassed_root = Matcher::builder()
+        .https("http://proxy.corp:8080")
+        .no("iroh.link")
+        .build();
+    assert_eq!(system_proxy_url_from(&bypassed_root), None);
 
     let socks = Matcher::builder().https("socks5://proxy.corp:1080").build();
     assert_eq!(system_proxy_url_from(&socks), None);

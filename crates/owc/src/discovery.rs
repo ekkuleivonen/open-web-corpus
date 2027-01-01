@@ -145,9 +145,17 @@ fn system_proxy_url() -> Option<url::Url> {
     system_proxy_url_from(&Matcher::from_system())
 }
 
+fn escape_percent(raw: &str) -> String {
+    raw.replace('%', "%25")
+}
+
 fn system_proxy_url_from(matcher: &Matcher) -> Option<url::Url> {
-    let probe = http::Uri::from_static("https://n0.iroh.link/");
-    let intercept = matcher.intercept(&probe)?;
+    let relays = iroh::defaults::prod::default_relay_map();
+    let intercept = relays.urls::<Vec<_>>().into_iter().find_map(|relay_url| {
+        let host = relay_url.host_str()?.trim_end_matches('.');
+        let probe: http::Uri = format!("https://{host}/").parse().ok()?;
+        matcher.intercept(&probe)
+    })?;
     if !matches!(intercept.uri().scheme_str(), Some("http" | "https")) {
         return None;
     }
@@ -158,8 +166,8 @@ fn system_proxy_url_from(matcher: &Matcher) -> Option<url::Url> {
         && let Ok(decoded) = String::from_utf8(raw)
         && let Some((user, pass)) = decoded.split_once(':')
     {
-        let _ = url.set_username(user);
-        let _ = url.set_password((!pass.is_empty()).then_some(pass));
+        let _ = url.set_username(&escape_percent(user));
+        let _ = url.set_password((!pass.is_empty()).then(|| escape_percent(pass)).as_deref());
     }
     Some(url)
 }

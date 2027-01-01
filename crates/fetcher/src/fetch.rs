@@ -405,7 +405,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
             Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
             Host::Domain(name) => {
-                if proxied && is_local_domain(name) {
+                if proxied && owc_address::is_local_domain(name) {
                     return Err(Unreachable::Refused);
                 }
                 match timeout(self.limits.connect, self.lookup.lookup(name, port)).await {
@@ -558,14 +558,6 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         };
         Ok((body, document))
     }
-}
-
-fn is_local_domain(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
 }
 
 fn trusted_tls() -> Option<rustls::ClientConfig> {
@@ -1301,12 +1293,12 @@ mod tests {
     #[tokio::test]
     async fn proxied_address_check_refuses_private_ips_local_domains_and_mixed_dns_while_allowing_proxy_dns()
      {
-        assert!(is_local_domain("localhost"));
-        assert!(is_local_domain("LOCALHOST."));
-        assert!(is_local_domain("app.localhost"));
-        assert!(is_local_domain("printer.local"));
-        assert!(is_local_domain("metadata.google.internal"));
-        assert!(!is_local_domain("example.com"));
+        assert!(owc_address::is_local_domain("localhost"));
+        assert!(owc_address::is_local_domain("LOCALHOST."));
+        assert!(owc_address::is_local_domain("app.localhost"));
+        assert!(owc_address::is_local_domain("printer.local"));
+        assert!(owc_address::is_local_domain("metadata.google.internal"));
+        assert!(!owc_address::is_local_domain("example.com"));
 
         let no_dns = Fetcher::with(
             StubLookup(Err(io::ErrorKind::NotFound)),

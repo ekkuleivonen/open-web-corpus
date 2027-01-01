@@ -95,7 +95,7 @@ pub struct ProxyOptions {
 }
 
 #[derive(Clone)]
-enum UpstreamMode {
+pub(crate) enum UpstreamMode {
     Direct,
     System,
     #[cfg(test)]
@@ -192,6 +192,14 @@ impl LoopbackProxy {
             UpstreamMode::Direct
         };
         Self::start_inner(options, upstream).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn start_with_matcher(
+        options: ProxyOptions,
+        matcher: Arc<Matcher>,
+    ) -> Result<Self> {
+        Self::start_inner(options, UpstreamMode::Fixed(matcher)).await
     }
 
     async fn start_inner(options: ProxyOptions, upstream: UpstreamMode) -> Result<Self> {
@@ -359,14 +367,6 @@ fn format_authority(host: &str, port: u16) -> String {
     }
 }
 
-fn is_local_domain(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-}
-
 fn upstream_proxy_from(
     matcher: &Matcher,
     scheme: &str,
@@ -419,7 +419,7 @@ async fn check_proxied_target(host: &str, port: u16, state: &ProxyState) -> Reso
             ResolveOutcome::Refused
         };
     }
-    if is_local_domain(host) {
+    if owc_address::is_local_domain(host) {
         return ResolveOutcome::Refused;
     }
     match tokio::time::timeout(CONNECT_TIMEOUT, state.lookup.lookup(host, port)).await {

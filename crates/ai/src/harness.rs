@@ -169,18 +169,20 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
     }
 }
 
-fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
+fn resolve_override_executable(cfg: &AcpAgentConfig, path_env: &OsString) -> Option<PathBuf> {
     let cmd = cfg.command();
     if cmd.components().count() > 1 || cmd.is_absolute() {
-        return resolve_executable_path(cmd).is_some();
+        return resolve_executable_path(cmd);
     }
-    let Some(name) = cmd.to_str() else {
-        return false;
-    };
+    let name = cmd.to_str()?;
     if let Some(explicit_path) = cfg.environment().get("PATH") {
-        return find_executable_in_path(name, &OsString::from(explicit_path)).is_some();
+        return find_executable_in_path(name, &OsString::from(explicit_path));
     }
-    find_executable_in_path(name, path_env).is_some()
+    find_executable_in_path(name, path_env)
+}
+
+fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
+    resolve_override_executable(cfg, path_env).is_some()
 }
 
 pub fn detect_harnesses(_data_dir: &Path, agent_override: Option<&str>) -> Vec<HarnessInfo> {
@@ -393,6 +395,17 @@ fn plan_custom(command: &str, path_env: &OsString) -> Result<LaunchPlan, String>
     let mut cfg = parse_acp_agent(command)
         .map_err(|_| format!("invalid agent command for '{display_name}'"))?
         .into_config();
+    if let Some(resolved) = resolve_override_executable(&cfg, path_env)
+        && resolved != cfg.command()
+    {
+        cfg = AcpAgentConfig::new(resolved)
+            .args(cfg.arguments().iter().cloned())
+            .envs(
+                cfg.environment()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+    }
     if !cfg.environment().contains_key("PATH") {
         let path_str = path_env.to_string_lossy().into_owned();
         if !path_str.is_empty() {
@@ -619,13 +632,27 @@ mod tests {
         assert!(!missing[0].available);
         assert!(missing[0].detail.contains("Executable not found"));
 
-        let LaunchPlan::Acp { agent, .. } = plan_custom("my-acp", &path_env).unwrap() else {
+        let LaunchPlan::Acp { agent, .. } = plan_custom("my-acp --flag", &path_env).unwrap() else {
             panic!("expected Acp plan");
         };
+        #[cfg(unix)]
+        let expected_exe = bin.path().join("my-acp");
+        #[cfg(windows)]
+        let expected_exe = bin.path().join("my-acp.cmd");
+        assert_eq!(agent.config().command(), expected_exe.as_path());
+        assert_eq!(agent.config().arguments(), &["--flag".to_owned()]);
         assert_eq!(
             agent.config().environment().get("PATH").map(String::as_str),
             bin.path().to_str()
         );
+
+        let explicit = bin.path().join("my-acp");
+        let explicit_cmd = format!(r#""{}" --other"#, explicit.display());
+        let LaunchPlan::Acp { agent, .. } = plan_custom(&explicit_cmd, &path_env).unwrap() else {
+            panic!("expected Acp plan");
+        };
+        assert_eq!(agent.config().command(), expected_exe.as_path());
+        assert_eq!(agent.config().arguments(), &["--other".to_owned()]);
     }
 
     #[test]
