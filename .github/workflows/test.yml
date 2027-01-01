@@ -26,7 +26,7 @@ jobs:
 
   windows-check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
@@ -58,7 +58,7 @@ jobs:
           $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
           cargo test -p owc-browser --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p owc-browser --test render sandboxed_check_succeeds_without_no_sandbox spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot
+          cargo test -p owc-browser --test render -- sandboxed_check_succeeds_without_no_sandbox spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot
       - name: Run Windows owc unit and solo-mode tests
         shell: pwsh
         run: |
