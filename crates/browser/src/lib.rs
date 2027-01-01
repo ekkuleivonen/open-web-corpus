@@ -687,7 +687,9 @@ pub(crate) async fn launch_browser(
     let profile = make_profile()?;
     if env_test_no_sandbox() {
         let (launched, handler) =
-            launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, true).await?;
+            launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, true)
+                .await
+                .map_err(DidNotStart)?;
         return Ok((launched, handler, profile));
     }
     match launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, false).await {
