@@ -368,6 +368,16 @@ pub async fn apply_app_update(
                 });
                 return Err(message);
             }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline {
+                if matches!(
+                    Client::connect(&local_peer).await,
+                    Err(ClientError::NotRunning(_))
+                ) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}
@@ -429,11 +439,13 @@ pub async fn apply_app_update(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn(),
-        DesktopInstall::LinuxDir { .. } => std::process::Command::new(&relaunch_target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn(),
+        DesktopInstall::LinuxDir { .. } | DesktopInstall::WindowsDir { .. } => {
+            std::process::Command::new(&relaunch_target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        }
     };
     if let Err(error) = spawn_result {
         let message = format!(

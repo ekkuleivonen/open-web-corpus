@@ -1074,7 +1074,9 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                             if let Some(dir) = data_flag.as_deref() {
                                 launch.arg("--data").arg(dir);
                             }
-                            launch.args(["peer", "run"]).creation_flags(0x0000_0200);
+                            launch
+                                .args(["peer", "run"])
+                                .creation_flags(0x0800_0000 | 0x0000_0200);
                             if let (Some(stdout), Some(stderr)) =
                                 (log_stdout.as_ref(), log_stderr.as_ref())
                             {
