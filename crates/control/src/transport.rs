@@ -16,15 +16,20 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use tokio::net::{UnixListener, UnixStream};
 
 #[cfg(windows)]
-use interprocess::os::windows::{
-    named_pipe::{
-        PipeListenerOptions, pipe_mode,
-        tokio::{DuplexPipeStream, PipeListener},
+use interprocess::{
+    ConnectWaitMode,
+    os::windows::{
+        named_pipe::{
+            PipeListenerOptions, pipe_mode,
+            tokio::{DuplexPipeStream, PipeListener},
+        },
+        security_descriptor::SecurityDescriptor,
     },
-    security_descriptor::SecurityDescriptor,
 };
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::time::Duration;
 #[cfg(windows)]
 use widestring::U16CString;
 
@@ -41,42 +46,14 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 103;
 const PIPE_PREFIX: &str = r"\\.\pipe\";
 #[cfg(windows)]
 const OWNER_ONLY_SDDL: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)";
+#[cfg(windows)]
+const CONNECT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ControlStream {
     #[cfg(unix)]
     inner: UnixStream,
     #[cfg(windows)]
     inner: DuplexPipeStream<pipe_mode::Bytes>,
-}
-
-pub struct ReadHalf<'a> {
-    #[cfg(unix)]
-    inner: tokio::net::unix::ReadHalf<'a>,
-    #[cfg(windows)]
-    inner: &'a DuplexPipeStream<pipe_mode::Bytes>,
-}
-
-pub struct WriteHalf<'a> {
-    #[cfg(unix)]
-    inner: tokio::net::unix::WriteHalf<'a>,
-    #[cfg(windows)]
-    inner: &'a DuplexPipeStream<pipe_mode::Bytes>,
-}
-
-impl ControlStream {
-    #[cfg(unix)]
-    pub fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
-        let (reader, writer) = self.inner.split();
-        (ReadHalf { inner: reader }, WriteHalf { inner: writer })
-    }
-
-    #[cfg(windows)]
-    pub fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
-        (
-            ReadHalf { inner: &self.inner },
-            WriteHalf { inner: &self.inner },
-        )
-    }
 }
 
 #[cfg(unix)]
@@ -119,66 +96,6 @@ impl AsyncWrite for ControlStream {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-impl AsyncRead for ReadHalf<'_> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        #[cfg(unix)]
-        {
-            Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
-        }
-        #[cfg(windows)]
-        {
-            let mut inner = self.get_mut().inner;
-            Pin::new(&mut inner).poll_read(cx, buf)
-        }
-    }
-}
-
-impl AsyncWrite for WriteHalf<'_> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        #[cfg(unix)]
-        {
-            Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
-        }
-        #[cfg(windows)]
-        {
-            let mut inner = self.get_mut().inner;
-            Pin::new(&mut inner).poll_write(cx, buf)
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        #[cfg(unix)]
-        {
-            Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-        }
-        #[cfg(windows)]
-        {
-            let _ = (self, cx);
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        #[cfg(unix)]
-        {
-            Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
-        }
-        #[cfg(windows)]
-        {
-            let mut inner = self.get_mut().inner;
-            Pin::new(&mut inner).poll_shutdown(cx)
-        }
     }
 }
 
@@ -444,7 +361,20 @@ pub async fn connect_path(path: &Path) -> io::Result<ControlStream> {
     {
         let pipe = pipe_path(path);
         let wide = wide_pipe_path(&pipe)?;
-        let inner = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(wide).await?;
+        let inner = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+            wide,
+            ConnectWaitMode::Timeout(CONNECT_WAIT_TIMEOUT),
+        )
+        .await?;
         Ok(ControlStream { inner })
+    }
+}
+
+pub async fn forward(left: &mut ControlStream, right: &mut ControlStream) -> io::Result<()> {
+    let (mut left_read, mut left_write) = tokio::io::split(left);
+    let (mut right_read, mut right_write) = tokio::io::split(right);
+    tokio::select! {
+        result = tokio::io::copy(&mut left_read, &mut right_write) => result.map(|_| ()),
+        result = tokio::io::copy(&mut right_read, &mut left_write) => result.map(|_| ()),
     }
 }

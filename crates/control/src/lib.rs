@@ -34,6 +34,6 @@ pub use protocol::{
 
 pub use client::{Client, ClientError, StartedCrawl};
 pub use transport::{
-    ControlListener, ControlStream, MAX_SOCKET_PATH_BYTES, RUN_DIR, ReadHalf, SOCKET_NAME,
-    WriteHalf, check_socket_path, connect, connect_path, prepare_run_dir, socket_path,
+    ControlListener, ControlStream, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, check_socket_path,
+    connect, connect_path, forward, prepare_run_dir, socket_path,
 };

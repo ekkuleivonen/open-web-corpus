@@ -507,7 +507,7 @@ impl Client {
         let mut waiting = args.len();
         let mut failed = 0;
         write_frame(&mut self.stream, &Request::crawls(args)).await?;
-        let (mut reader, mut writer) = self.stream.split();
+        let (mut reader, mut writer) = tokio::io::split(&mut self.stream);
         tokio::pin!(cancel);
         let mut sent = false;
         while waiting > 0 {

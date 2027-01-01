@@ -909,7 +909,7 @@ async fn handle_connection(mut stream: ControlStream, ctx: ConnectionContext) {
                     return;
                 }
             }
-            let (mut reader, mut writer) = stream.split();
+            let (mut reader, mut writer) = tokio::io::split(&mut stream);
             use owc_control::fleet::{Operation, Reply};
             let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
                 (Some(id), Some(Operation::Leave)) => {
@@ -948,7 +948,7 @@ async fn handle_connection(mut stream: ControlStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await;
         }
         COMMAND_DOCTOR => {
-            let (mut reader, mut writer) = stream.split();
+            let (mut reader, mut writer) = tokio::io::split(&mut stream);
             let examining = async {
                 let response = match doctor.try_lock_owned() {
                     Err(_) => Response::error(
@@ -1053,13 +1053,13 @@ async fn handle_connection(mut stream: ControlStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_SQL => {
-            let (mut reader, mut writer) = stream.split();
+            let (mut reader, mut writer) = tokio::io::split(&mut stream);
             let answering =
                 send_answer(&mut writer, &discovery.running_peer, request.sql, &readers);
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_QUERY => {
-            let (mut reader, mut writer) = stream.split();
+            let (mut reader, mut writer) = tokio::io::split(&mut stream);
             let answering = send_query(
                 &mut writer,
                 &discovery.running_peer,

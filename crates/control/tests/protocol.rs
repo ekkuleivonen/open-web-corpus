@@ -742,6 +742,46 @@ fn peer_report_lock_reason_round_trips_and_decodes_older_reports_without_it() {
     assert_eq!(legacy_decoded.lock_reason, None);
 }
 
+#[tokio::test]
+async fn forward_closes_both_ends_when_either_side_disconnects() {
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{Duration, timeout};
+
+    let (client, mut proxy_client) = stream_pair().await;
+    let (mut proxy_upstream, mut upstream) = stream_pair().await;
+    let proxy = tokio::spawn(async move {
+        let _ = owc_control::forward(&mut proxy_client, &mut proxy_upstream).await;
+    });
+    let server = tokio::spawn(async move {
+        let req: Request = read_frame(&mut upstream).await.unwrap().unwrap();
+        assert_eq!(req, Request::status());
+        drop(upstream);
+    });
+    let result = timeout(Duration::from_secs(2), Client::from_stream(client).status())
+        .await
+        .expect("client hung after upstream disconnected mid-request");
+    assert!(matches!(result, Err(ClientError::Protocol(_))));
+    server.await.unwrap();
+    proxy.await.unwrap();
+
+    let (mut client, mut proxy_client) = stream_pair().await;
+    let (mut proxy_upstream, mut upstream) = stream_pair().await;
+    let proxy = tokio::spawn(async move {
+        let _ = owc_control::forward(&mut proxy_client, &mut proxy_upstream).await;
+    });
+    write_frame(&mut client, &Request::status()).await.unwrap();
+    let req: Request = read_frame(&mut upstream).await.unwrap().unwrap();
+    assert_eq!(req, Request::status());
+    drop(client);
+    let mut byte = [0u8; 1];
+    let eof = timeout(Duration::from_secs(2), upstream.read(&mut byte))
+        .await
+        .expect("upstream hung after client disconnected mid-request")
+        .unwrap();
+    assert_eq!(eof, 0);
+    proxy.await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_named_pipe_isolates_peers_enforces_exclusivity_and_closes_on_drop() {

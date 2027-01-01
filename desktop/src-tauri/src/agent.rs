@@ -111,7 +111,7 @@ impl ControlProxy {
                         biased;
                         _ = conn_closed.wait_for(|value| *value) => {}
                         _ = conn_shutdown.wait_for(|value| *value) => {}
-                        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                        _ = owc_control::forward(&mut client, &mut upstream) => {}
                     }
                 });
             }
@@ -781,6 +781,9 @@ while True:
                         match stream.read(&mut buf).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                if &buf[..n] == b"drop" {
+                                    break;
+                                }
                                 if &buf[..n] == b"hold" {
                                     let _ = stream.write_all(b"held").await;
                                     std::future::pending::<()>().await;
@@ -830,6 +833,17 @@ while True:
         let mut reply = [0u8; 11];
         client1.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"hello-proxy");
+
+        let mut dropped = owc_control::connect_path(proxy.socket_path())
+            .await
+            .unwrap();
+        dropped.write_all(b"drop").await.unwrap();
+        let mut drop_buf = [0u8; 8];
+        let drop_eof = timeout(Duration::from_secs(2), dropped.read(&mut drop_buf))
+            .await
+            .expect("client hung after upstream disconnected")
+            .unwrap();
+        assert_eq!(drop_eof, 0);
 
         let mut held = owc_control::connect_path(proxy.socket_path())
             .await
