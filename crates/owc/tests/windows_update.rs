@@ -190,7 +190,7 @@ async fn windows_owc_update_replaces_running_locked_exe_from_zip_and_restarts_pe
     let started = Command::new(&installed_owc)
         .arg("--data")
         .arg(&data_dir)
-        .args(["peer", "start"])
+        .args(["network", "create", "--solo", "--yes"])
         .env("OWC_NO_BROWSER", "1")
         .env("OWC_DIRECT_ONLY", "1")
         .output()
@@ -198,7 +198,7 @@ async fn windows_owc_update_replaces_running_locked_exe_from_zip_and_restarts_pe
         .unwrap();
     assert!(
         started.status.success(),
-        "peer start failed: stdout={} stderr={}",
+        "network create --solo failed: stdout={} stderr={}",
         String::from_utf8_lossy(&started.stdout),
         String::from_utf8_lossy(&started.stderr)
     );
@@ -353,7 +353,10 @@ async fn windows_desktop_update_replaces_locked_owc_exe_and_desktop_exe_from_zip
         owc_update::DesktopInstall::WindowsDir { .. }
     ));
     let relaunch = owc_update::install_staged_desktop(&staged, &install).unwrap();
-    assert_eq!(relaunch, install_dir.join("owc-desktop.exe"));
+    assert_eq!(
+        fs::canonicalize(&relaunch).unwrap(),
+        fs::canonicalize(install_dir.join("owc-desktop.exe")).unwrap()
+    );
 
     let owc_out = Command::new(install_dir.join("owc.exe"))
         .arg("--version")

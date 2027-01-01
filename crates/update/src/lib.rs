@@ -515,12 +515,26 @@ pub fn unpack_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn canonical_install_path(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        if let Some(raw) = resolved.to_str()
+            && let Some(stripped) = raw.strip_prefix(r"\\?\")
+            && !stripped.starts_with(r"UNC\")
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    resolved
+}
+
 fn normalized_path_str(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
 pub fn check_cli_install_target(exe_path: &Path) -> Result<PathBuf> {
-    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    let resolved = canonical_install_path(exe_path);
     let path_str = normalized_path_str(&resolved);
     if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
         bail!(
@@ -858,7 +872,7 @@ impl DesktopInstall {
 }
 
 pub fn check_desktop_install_target(exe_path: &Path) -> Result<DesktopInstall> {
-    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    let resolved = canonical_install_path(exe_path);
     let path_str = normalized_path_str(&resolved);
     if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
         bail!(
@@ -1709,7 +1723,7 @@ mod tests {
         assert_eq!(
             win_install,
             DesktopInstall::WindowsDir {
-                install_dir: fs::canonicalize(&win_dir).unwrap_or(win_dir.clone()),
+                install_dir: canonical_install_path(&win_dir),
                 exe_name: "owc-desktop.exe".into(),
             }
         );
