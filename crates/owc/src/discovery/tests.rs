@@ -165,6 +165,7 @@ impl EndpointHooks for Dials {
 #[tokio::test(start_paused = true)]
 async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_inviter() {
     use iroh_tickets::endpoint::EndpointTicket;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
@@ -186,6 +187,7 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
         contacts.remember(dir, vec![peer.clone()], &fleets).unwrap();
     }
     let file = dir.join("iroh-contacts.json");
+    #[cfg(unix)]
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["recent"].as_array().unwrap().len(), 4);
@@ -657,7 +659,9 @@ async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let saved = Network::new(None).unwrap().initialise(root).unwrap();
-        let file = root.join(name);
+        let file = name
+            .split('/')
+            .fold(root.to_path_buf(), |path, part| path.join(part));
         if name.contains('/') {
             fs::create_dir_all(root.join("archive")).unwrap();
             fs::write(root.join("archive/open-123.warc.gz"), []).unwrap();

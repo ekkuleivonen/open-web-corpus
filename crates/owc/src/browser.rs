@@ -87,6 +87,7 @@ impl OnlineTracker {
     }
 }
 
+#[cfg(unix)]
 fn steady_time() -> Duration {
     use rustix::time::{ClockId, clock_gettime};
     #[cfg(target_os = "linux")]
@@ -95,6 +96,14 @@ fn steady_time() -> Duration {
     let clock = ClockId::Monotonic;
     let time = clock_gettime(clock);
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[cfg(not(unix))]
+fn steady_time() -> Duration {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed()
 }
 
 fn now_unix_secs() -> u64 {

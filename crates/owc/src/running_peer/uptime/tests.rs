@@ -326,6 +326,7 @@ fn time_on_stays_in_its_day_while_the_clock_is_unchecked() {
     assert_eq!(computer.uptime.days_below(50), Some(2));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_record_that_cannot_be_read_is_never_replaced() {
     use std::os::unix::fs::PermissionsExt;
@@ -845,6 +846,7 @@ fn a_step_is_left_out_after_a_day_without_a_checked_clock() {
     assert_eq!(computer.uptime.step(None), Some(3));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_step_is_left_out_a_day_after_the_record_was_last_readable() {
     use std::os::unix::fs::PermissionsExt;

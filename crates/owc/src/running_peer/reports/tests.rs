@@ -1437,6 +1437,7 @@ async fn an_unchecked_clock_cannot_push_the_saved_counter_into_the_future() -> R
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_peer_that_cannot_save_its_counter_posts_once_its_clock_is_checked() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;

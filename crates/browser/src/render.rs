@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use chromiumoxide::browser::Browser;
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
@@ -34,7 +33,7 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::proxy::{AddressPolicy, LoopbackProxy, ProxyLookup, ProxyOptions, SystemLookup};
-use crate::{Browsers, CLOSE_TIMEOUT, DidNotStart, launch_browser, pin, scripts};
+use crate::{Browsers, DidNotStart, LaunchedBrowser, launch_browser, pin, scripts};
 
 fn user_agent() -> String {
     let version = pin().version;
@@ -172,7 +171,7 @@ struct RunnerState {
 
 struct WarmInstance {
     generation: u64,
-    browser: RwLock<Browser>,
+    browser: RwLock<LaunchedBrowser>,
     version: String,
     child_pid: Option<u32>,
     events: Mutex<Option<JoinHandle<()>>>,
@@ -217,14 +216,7 @@ impl WarmInstance {
         self.mark_dead();
         {
             let mut browser = self.browser.write().await;
-            let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
-                browser.close().await.ok()?;
-                browser.wait().await.ok()
-            })
-            .await;
-            if !matches!(closed, Ok(Some(_))) {
-                let _ = browser.kill().await;
-            }
+            browser.close_and_wait().await;
         }
         if let Some(handle) = self.events.lock().await.take() {
             handle.abort();
@@ -539,9 +531,7 @@ impl BrowserRunner {
             allow_no_sandbox,
         )
         .await?;
-        let child_pid = browser
-            .get_mut_child()
-            .and_then(|child| child.as_mut_inner().id());
+        let child_pid = browser.child_pid();
         let alive = Arc::new(AtomicBool::new(true));
         let dead_notify = Arc::new(Notify::new());
         let alive_flag = Arc::clone(&alive);
@@ -559,18 +549,18 @@ impl BrowserRunner {
             Ok(Ok(info)) => info.product,
             Ok(Err(err)) => {
                 events.abort();
-                let _ = browser.kill().await;
+                browser.kill_process().await;
                 return Err(DidNotStart(err.to_string()).into());
             }
             Err(_) => {
                 events.abort();
-                let _ = browser.kill().await;
+                browser.kill_process().await;
                 return Err(DidNotStart("timed out reading browser version".to_owned()).into());
             }
         };
         if version.rsplit('/').next() != Some(pin().version) {
             events.abort();
-            let _ = browser.kill().await;
+            browser.kill_process().await;
             bail!(
                 "the browser reports {version}, not the pinned {}",
                 pin().version

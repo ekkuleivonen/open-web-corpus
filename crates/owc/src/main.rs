@@ -6,7 +6,9 @@ mod setup;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -458,6 +460,7 @@ async fn probe_status(peer_dir: &Path, limit: Duration) -> Result<StatusInfo, Pr
     }
 }
 
+#[cfg(unix)]
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate()).ok();
@@ -473,12 +476,21 @@ async fn shutdown_signal() {
     }
 }
 
+#[cfg(not(unix))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(unix)]
 fn ignore_hangup() {
     use tokio::signal::unix::{SignalKind, signal};
     if let Ok(mut hangup) = signal(SignalKind::hangup()) {
         tokio::spawn(async move { while hangup.recv().await.is_some() {} });
     }
 }
+
+#[cfg(not(unix))]
+fn ignore_hangup() {}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Peers {
@@ -609,35 +621,85 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         owc_control::service::StartOutcome::Fallback { notice } => {
             write_stderr(&notice);
         }
-        owc_control::service::StartOutcome::NotDefaultDataDir => {}
+        owc_control::service::StartOutcome::Registered
+        | owc_control::service::StartOutcome::NotDefaultDataDir => {}
     }
 
-    let log_stdout = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
+    let mut log_options = OpenOptions::new();
+    log_options.create(true).append(true);
+    #[cfg(unix)]
+    log_options.mode(0o600);
+    let log_stdout = log_options
         .open(&log_path)
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_stderr = log_stdout
         .try_clone()
         .map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = ProcessCommand::new(exe);
-    command.arg("--data").arg(data).args(["peer", "run"]);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_stdout))
-        .stderr(Stdio::from(log_stderr))
-        .process_group(0)
-        .spawn()
-        .map_err(|error| format!("starting peer: {error}"))?;
-    let child_pid = child.id();
+    #[cfg(unix)]
+    let (mut child, child_pid) = {
+        let mut command = ProcessCommand::new(exe);
+        command
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_stdout))
+            .stderr(Stdio::from(log_stderr))
+            .process_group(0);
+        let child = command
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child.id();
+        (child, pid)
+    };
+    #[cfg(windows)]
+    let (child, child_pid) = {
+        let mut launch = win_custody::Launch::new(&exe);
+        launch
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdout(&log_stdout)
+            .stderr(&log_stderr)
+            .creation_flags(0x0000_0200);
+        let child = launch
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child
+            .pid()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        (child, pid)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (mut child, child_pid) = {
+        let mut command = ProcessCommand::new(exe);
+        command
+            .arg("--data")
+            .arg(data)
+            .args(["peer", "run"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_stdout))
+            .stderr(Stdio::from(log_stderr));
+        let child = command
+            .spawn()
+            .map_err(|error| format!("starting peer: {error}"))?;
+        let pid = child.id();
+        (child, pid)
+    };
 
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(status) = child
+        #[cfg(not(windows))]
+        let exited = child
             .try_wait()
             .map_err(|error| format!("checking peer process: {error}"))?
-        {
+            .map(|status| status.to_string());
+        #[cfg(windows)]
+        let exited = child
+            .exit_code()
+            .map_err(|error| format!("checking peer process: {error}"))?
+            .map(|code| format!("exit code: {code}"));
+        if let Some(status) = exited {
             let detail = recent_log(&log_path, log_offset);
             if detail.is_empty() {
                 return Err(format!("peer exited with {status}"));
@@ -646,8 +708,16 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         }
         let now = Instant::now();
         if now >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            #[cfg(not(windows))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            {
+                let _ = child.terminate(1);
+                let _ = child.wait(Some(Duration::from_secs(5)));
+            }
             let detail = recent_log(&log_path, log_offset);
             if detail.is_empty() {
                 return Err(format!("peer for {network} did not become ready in time"));
@@ -982,12 +1052,55 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                             &executable,
                             &log_path,
                         );
-                        let mut command = ProcessCommand::new(&executable);
-                        if let Some(dir) = data_flag.as_deref() {
-                            command.arg("--data").arg(dir);
+                        #[cfg(unix)]
+                        {
+                            let mut command = ProcessCommand::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                command.arg("--data").arg(dir);
+                            }
+                            let error = command.args(["peer", "run"]).exec();
+                            Err(format!("could not restart owc after fleet update: {error}"))
                         }
-                        let error = command.args(["peer", "run"]).exec();
-                        Err(format!("could not restart owc after fleet update: {error}"))
+                        #[cfg(windows)]
+                        {
+                            let log_stdout = OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&log_path)
+                                .ok();
+                            let log_stderr =
+                                log_stdout.as_ref().and_then(|file| file.try_clone().ok());
+                            let mut launch = win_custody::Launch::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                launch.arg("--data").arg(dir);
+                            }
+                            launch.args(["peer", "run"]).creation_flags(0x0000_0200);
+                            if let (Some(stdout), Some(stderr)) =
+                                (log_stdout.as_ref(), log_stderr.as_ref())
+                            {
+                                launch.stdout(stdout).stderr(stderr);
+                            }
+                            launch.spawn().map_err(|error| {
+                                format!("could not restart owc after fleet update: {error}")
+                            })?;
+                            Ok(None)
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        {
+                            let mut command = ProcessCommand::new(&executable);
+                            if let Some(dir) = data_flag.as_deref() {
+                                command.arg("--data").arg(dir);
+                            }
+                            command
+                                .args(["peer", "run"])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null());
+                            command.spawn().map_err(|error| {
+                                format!("could not restart owc after fleet update: {error}")
+                            })?;
+                            Ok(None)
+                        }
                     }
                 }
             }

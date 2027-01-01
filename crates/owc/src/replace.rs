@@ -2,6 +2,7 @@ mod local_peer;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, IsTerminal};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use owc::display::{Theme, format_bytes, write_stderr};
 use owc::network::{DELETING, Membership, check_deletion, interrupted_deletion};
 use owc_control::{ClientError, peer_dir, socket_path};
+#[cfg(unix)]
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -52,9 +54,22 @@ pub struct Found {
 
 pub fn lock_setup(data: &Path) -> Result<File, String> {
     fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let dir = File::open(data).map_err(|e| format!("{}: {e}", data.display()))?;
-    dir.lock().map_err(|e| format!("{}: {e}", data.display()))?;
-    Ok(dir)
+    #[cfg(unix)]
+    let lock = File::open(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    #[cfg(not(unix))]
+    let lock = {
+        let path = data.join(".setup.lock");
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+    };
+    lock.lock()
+        .map_err(|e| format!("{}: {e}", data.display()))?;
+    Ok(lock)
 }
 
 fn cleanup_stages(data: &Path) {
@@ -80,12 +95,38 @@ fn check_marker(peer: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::rename(from, to)
+    }
+    #[cfg(not(unix))]
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut delay = Duration::from_millis(25);
+        loop {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if (error.kind() == io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32)))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(100));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
 fn delete_folder(data: &Path, peer: &Path) -> Result<(), String> {
     let finish = || -> io::Result<()> {
         let trash = tempfile::Builder::new()
             .prefix(STAGE_PREFIX)
             .tempdir_in(data)?;
-        fs::rename(peer, trash.path().join("peer"))?;
+        rename_dir(peer, &trash.path().join("peer"))?;
         owc_store::sync_dir(data)?;
         trash.close()
     };
@@ -107,10 +148,10 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
             )
         })?;
         let _ = owc::moving::remove_manifest(&staged);
-        fs::rename(&staged, &peer).map_err(|e| format!("{}: {e}", staged.display()))?;
+        rename_dir(&staged, &peer).map_err(|e| format!("{}: {e}", staged.display()))?;
         let previous = peer.join(owc::moving::PREVIOUS_DIR);
         if previous.try_exists().map_err(|e| e.to_string())? {
-            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            rename_dir(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
             let _ = owc_store::sync_dir(&peer);
         }
         owc_store::sync_dir(data).map_err(|e| e.to_string())?;
@@ -120,7 +161,7 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
         let previous = peer.join(owc::moving::PREVIOUS_DIR);
         if !staged_exists && previous.try_exists().map_err(|e| e.to_string())? {
             let _ = owc::moving::remove_manifest(&peer);
-            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            rename_dir(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
             let _ = owc_store::sync_dir(&peer);
             owc_store::sync_dir(data).map_err(|e| e.to_string())?;
             return Ok(true);
@@ -483,7 +524,7 @@ fn lock_older(data: &Path) -> Result<Vec<File>, String> {
     let mut locks = Vec::new();
     for entry in fs::read_dir(&older).map_err(|e| format!("{}: {e}", older.display()))? {
         let path = entry.map_err(|e| e.to_string())?.path().join("lock");
-        let lock = match File::open(&path) {
+        let lock = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(lock) => lock,
             Err(e)
                 if matches!(
@@ -506,6 +547,14 @@ fn lock_older(data: &Path) -> Result<Vec<File>, String> {
     Ok(locks)
 }
 
+fn install_trash_prefix(has_handover: bool, has_stage: bool) -> &'static str {
+    if has_handover && !has_stage {
+        STAGE_PREFIX
+    } else {
+        ".owc-deleting"
+    }
+}
+
 pub async fn install(
     data: &Path,
     reviewed: Option<&Found>,
@@ -522,11 +571,7 @@ pub async fn install(
     }
     let _older = lock_older(data)?;
     let trash = tempfile::Builder::new()
-        .prefix(if handover.is_some() {
-            STAGE_PREFIX
-        } else {
-            ".owc-deleting"
-        })
+        .prefix(install_trash_prefix(handover.is_some(), stage.is_some()))
         .tempdir_in(data)
         .map_err(|e| e.to_string())?;
     let (_lock, announced) = match reviewed {
@@ -545,9 +590,32 @@ pub async fn install(
         None if contents(data)?.is_some() => return Err(CHANGED.into()),
         None => (None, true),
     };
-    let replacing = exists(&peer)?;
+    #[cfg(not(unix))]
+    drop((_lock, _older));
+    swap_folders(
+        data,
+        &peer,
+        trash,
+        stage,
+        set_aside,
+        #[cfg(not(unix))]
+        &mut rename_dir,
+    )?;
+    Ok(announced)
+}
+
+fn swap_folders(
+    data: &Path,
+    peer: &Path,
+    trash: TempDir,
+    stage: Option<TempDir>,
+    set_aside: bool,
+    #[cfg(not(unix))] rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    let replacing = exists(peer)?;
     let mut names = vec![owc::moving::STAGED_DIR, OLDER];
-    if stage.is_none() {
+    if stage.is_none() || cfg!(not(unix)) {
         names.insert(1, "peer");
     }
     let mut moved = Vec::new();
@@ -555,25 +623,43 @@ pub async fn install(
         for name in names {
             let from = data.join(name);
             if exists(&from)? {
-                fs::rename(&from, trash.path().join(name))
-                    .map_err(|e| format!("{}: {e}", from.display()))?;
+                #[cfg(unix)]
+                let result = rename_dir(&from, &trash.path().join(name));
+                #[cfg(not(unix))]
+                let result = rename(&from, &trash.path().join(name));
+                result.map_err(|e| format!("{}: {e}", from.display()))?;
                 moved.push(name);
             }
         }
         if let Some(stage) = &stage {
-            let flags = if replacing {
-                RenameFlags::EXCHANGE
-            } else {
-                RenameFlags::NOREPLACE
-            };
-            renameat_with(CWD, stage.path(), CWD, &peer, flags)
-                .map_err(|e| format!("could not install the new peer: {e}"))?;
+            #[cfg(unix)]
+            {
+                let flags = if replacing {
+                    RenameFlags::EXCHANGE
+                } else {
+                    RenameFlags::NOREPLACE
+                };
+                renameat_with(CWD, stage.path(), CWD, peer, flags)
+                    .map_err(|e| format!("could not install the new peer: {e}"))?;
+            }
+            #[cfg(not(unix))]
+            {
+                if exists(peer)? {
+                    return Err("could not install the new peer: already exists".to_owned());
+                }
+                rename(stage.path(), peer)
+                    .map_err(|e| format!("could not install the new peer: {e}"))?;
+            }
         }
         Ok(())
     };
     if let Err(error) = change() {
         for name in moved.into_iter().rev() {
-            if let Err(e) = fs::rename(trash.path().join(name), data.join(name)) {
+            #[cfg(unix)]
+            let result = rename_dir(&trash.path().join(name), &data.join(name));
+            #[cfg(not(unix))]
+            let result = rename(&trash.path().join(name), &data.join(name));
+            if let Err(e) = result {
                 return Err(format!(
                     "{error}. Nothing was deleted, but {} is now in {}: {e}",
                     data.join(name).display(),
@@ -585,11 +671,18 @@ pub async fn install(
     }
     owc_store::sync_dir(data).map_err(|e| format!("check `owc status` before continuing: {e}"))?;
     if set_aside {
-        let peer = stage.map(TempDir::keep).filter(|_| replacing);
-        return keep_older(data, trash.keep(), peer).map(|_| announced);
+        #[cfg(unix)]
+        let old_peer = stage.map(TempDir::keep).filter(|_| replacing);
+        #[cfg(not(unix))]
+        let old_peer = {
+            let _ = stage.map(TempDir::keep);
+            None
+        };
+        return keep_older(data, trash.keep(), old_peer);
     }
     let unfinished = |e| format!("could not finish deleting the old data; check `owc status`: {e}");
     trash.close().map_err(unfinished)?;
+    #[cfg(unix)]
     match stage {
         Some(stage) if replacing => stage.close().map_err(unfinished),
         Some(stage) => {
@@ -598,7 +691,11 @@ pub async fn install(
         }
         None => Ok(()),
     }?;
-    Ok(announced)
+    #[cfg(not(unix))]
+    if let Some(stage) = stage {
+        let _ = stage.keep();
+    }
+    Ok(())
 }
 
 fn keep_older(data: &Path, moved: PathBuf, peer: Option<PathBuf>) -> Result<(), String> {
@@ -610,9 +707,9 @@ fn keep_older(data: &Path, moved: PathBuf, peer: Option<PathBuf>) -> Result<(), 
         .find(|folder| !folder.exists() && !folder.is_symlink())
         .unwrap();
     let unfinished = |e: io::Error| format!("the older data is still in {}: {e}", data.display());
-    fs::rename(moved, &folder).map_err(unfinished)?;
+    rename_dir(&moved, &folder).map_err(unfinished)?;
     if let Some(peer) = peer {
-        fs::rename(peer, folder.join("peer")).map_err(unfinished)?;
+        rename_dir(&peer, &folder.join("peer")).map_err(unfinished)?;
     }
     write_stderr(&format!(
         "Older data that OWC can’t read is kept in {}.",
@@ -631,7 +728,7 @@ pub async fn finish_deletion(
     if peer.is_symlink() {
         return Err(CHANGED.into());
     }
-    let _lock = if discard {
+    let lock = if discard {
         if exists(&data.join(OLDER))? || exists(&owc::moving::staged_dir(data))? {
             return Err(CHANGED.into());
         }
@@ -654,7 +751,11 @@ pub async fn finish_deletion(
     } else {
         check_marker(&peer, id)?;
     }
+    #[cfg(not(unix))]
+    drop(lock);
     delete_folder(data, &peer)?;
+    #[cfg(unix)]
+    drop(lock);
     owc_control::service::remove(data)?;
     Ok(None)
 }
@@ -668,17 +769,21 @@ pub async fn delete(
 ) -> Result<Option<String>, String> {
     let peer = peer_dir(data);
     let marked = exists(&peer.join(DELETING))?;
-    let _locks = if marked {
+    let (_marked_setup, marked_lock) = if marked {
         let setup = lock_setup(data)?;
         if peer.is_symlink() {
             return Err("Cannot finish deleting a peer through a symbolic link.".into());
         }
-        let lock = File::open(peer.join("lock")).map_err(|e| e.to_string())?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(peer.join("lock"))
+            .map_err(|e| e.to_string())?;
         lock.try_lock()
             .map_err(|_| "This peer is still stopping. Try again when it has stopped.")?;
-        Some((setup, lock))
+        (Some(setup), Some(lock))
     } else {
-        None
+        (None, None)
     };
     let existing = if marked || review {
         inspect(data, marked)?
@@ -738,7 +843,11 @@ pub async fn delete(
             return Err(CHANGED.into());
         }
         check_marker(&peer, id)?;
+        #[cfg(not(unix))]
+        drop(marked_lock);
         delete_folder(data, &peer)?;
+        #[cfg(unix)]
+        drop(marked_lock);
         owc_control::service::remove(data)?;
     } else {
         let mut handover = existing.hand_over(data, steps, discard, false).await?;
@@ -759,11 +868,11 @@ pub async fn delete(
 
 fn open_lock(peer: &Path) -> Result<File, String> {
     let path = peer.join("lock");
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -791,9 +900,20 @@ async fn lock_stopped(peer: &Path) -> Result<File, String> {
 mod tests {
     use super::*;
 
+    fn test_tempdir() -> TempDir {
+        #[cfg(unix)]
+        {
+            tempfile::tempdir_in("/tmp").unwrap()
+        }
+        #[cfg(not(unix))]
+        {
+            tempfile::tempdir().unwrap()
+        }
+    }
+
     #[test]
     fn older_data_is_found_with_its_archive_and_deleted_without_touching_other_files() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         assert_eq!(found(data.path()).unwrap(), None);
         let segments = data.path().join("networks/a/archive/-example.com");
         fs::create_dir_all(segments.join("0")).unwrap();
@@ -821,13 +941,14 @@ mod tests {
         let left: Vec<_> = fs::read_dir(data.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
+            .filter(|name| cfg!(unix) || name != ".setup.lock")
             .collect();
         assert_eq!(left, ["notes.txt"]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_locked_store_is_not_deleted() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         let peer = peer_dir(data.path());
         fs::create_dir_all(&peer).unwrap();
         let held = File::create(peer.join("lock")).unwrap();
@@ -842,7 +963,7 @@ mod tests {
 
     #[test]
     fn a_damaged_peer_is_unreadable_not_older() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         fs::create_dir_all(data.path().join("peer")).unwrap();
         fs::create_dir_all(data.path().join("networks")).unwrap();
         let found = found(data.path()).unwrap().unwrap();
@@ -852,7 +973,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_older_collection_or_a_linked_peer_is_not_deleted() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         let peer = peer_dir(data.path());
         let older = data.path().join("networks");
         fs::create_dir_all(&peer).unwrap();
@@ -868,20 +989,23 @@ mod tests {
         assert!(peer.exists() && older.exists());
         drop(held);
 
-        let real = data.path().join("elsewhere");
-        fs::rename(&peer, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &peer).unwrap();
-        let reviewed = found(data.path()).unwrap().unwrap();
-        let linked = install(data.path(), Some(&reviewed), None, false, None)
-            .await
-            .unwrap_err();
-        assert!(linked.contains("symbolic link"), "{linked}");
-        assert!(peer.is_symlink() && older.exists());
+        #[cfg(unix)]
+        {
+            let real = data.path().join("elsewhere");
+            fs::rename(&peer, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &peer).unwrap();
+            let reviewed = found(data.path()).unwrap().unwrap();
+            let linked = install(data.path(), Some(&reviewed), None, false, None)
+                .await
+                .unwrap_err();
+            assert!(linked.contains("symbolic link"), "{linked}");
+            assert!(peer.is_symlink() && older.exists());
+        }
     }
 
     #[tokio::test]
     async fn a_new_peer_never_replaces_data_that_was_not_reviewed() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         let peer = peer_dir(data.path());
         fs::create_dir(&peer).unwrap();
         fs::write(peer.join("private"), b"keep").unwrap();
@@ -896,7 +1020,7 @@ mod tests {
 
     #[test]
     fn recover_staged_solo_restores_previous_import_from_both_crash_windows() {
-        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let data = test_tempdir();
         let peer = peer_dir(data.path());
         let staged = owc::moving::staged_dir(data.path());
         fs::create_dir_all(&peer).unwrap();
@@ -933,5 +1057,127 @@ mod tests {
         assert!(!peer.join(owc::moving::PREVIOUS_DIR).exists());
         assert!(!peer.join("solo-import.json").exists());
         assert_eq!(fs::read(staged.join("marker")).unwrap(), b"prev-data");
+    }
+
+    #[tokio::test]
+    async fn finishing_an_interrupted_deletion_removes_the_peer_after_releasing_its_lock() {
+        let data = test_tempdir();
+        let peer = peer_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        let saved = owc::network::Network::new(Some("DeleteNet".into()))
+            .unwrap()
+            .initialise(&peer)
+            .unwrap();
+        let _ = open_lock(&peer).unwrap();
+        fs::write(peer.join(DELETING), saved.peer.to_string()).unwrap();
+
+        let result = delete(data.path(), false, None, true, false).await.unwrap();
+        assert_eq!(result.as_deref(), Some("peer deleted"));
+        assert!(!peer.exists());
+
+        let data2 = test_tempdir();
+        let peer2 = peer_dir(data2.path());
+        fs::create_dir_all(&peer2).unwrap();
+        let saved2 = owc::network::Network::new(Some("FinishNet".into()))
+            .unwrap()
+            .initialise(&peer2)
+            .unwrap();
+        let _ = open_lock(&peer2).unwrap();
+        fs::write(peer2.join(DELETING), saved2.peer.to_string()).unwrap();
+
+        finish_deletion(data2.path(), &saved2.peer.to_string(), false)
+            .await
+            .unwrap();
+        assert!(!peer2.exists());
+    }
+
+    #[tokio::test]
+    async fn set_aside_install_preserves_old_peer_in_older_data() {
+        let data = test_tempdir();
+        let peer = peer_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        fs::write(peer.join("keep.txt"), b"old-data").unwrap();
+        let reviewed = found(data.path()).unwrap().unwrap();
+        let stage = tempfile::Builder::new()
+            .prefix(STAGE_PREFIX)
+            .tempdir_in(data.path())
+            .unwrap();
+        fs::write(stage.path().join("new.txt"), b"new-data").unwrap();
+
+        install(data.path(), Some(&reviewed), Some(stage), true, None)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(peer.join("new.txt")).unwrap(), b"new-data");
+        assert_eq!(
+            fs::read(data.path().join(SET_ASIDE).join("peer").join("keep.txt")).unwrap(),
+            b"old-data"
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn failed_windows_swap_preserves_old_peer_on_rollback_and_rollback_failure() {
+        let data = test_tempdir();
+        let peer = peer_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        fs::write(peer.join("keep.txt"), b"important").unwrap();
+        let trash = tempfile::Builder::new()
+            .prefix(".owc-deleting")
+            .tempdir_in(data.path())
+            .unwrap();
+        let stage = tempfile::Builder::new()
+            .prefix(STAGE_PREFIX)
+            .tempdir_in(data.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let mut fail_stage = |from: &Path, to: &Path| {
+            if from == stage_path {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            fs::rename(from, to)
+        };
+        let err = swap_folders(
+            data.path(),
+            &peer,
+            trash,
+            Some(stage),
+            true,
+            &mut fail_stage,
+        )
+        .unwrap_err();
+        assert!(err.contains("Nothing was deleted"), "{err}");
+        assert_eq!(fs::read(peer.join("keep.txt")).unwrap(), b"important");
+
+        let trash2 = tempfile::Builder::new()
+            .prefix(install_trash_prefix(true, true))
+            .tempdir_in(data.path())
+            .unwrap();
+        let trash2_path = trash2.path().to_path_buf();
+        let stage2 = tempfile::Builder::new()
+            .prefix(STAGE_PREFIX)
+            .tempdir_in(data.path())
+            .unwrap();
+        let stage2_path = stage2.path().to_path_buf();
+        let mut fail_both = |from: &Path, to: &Path| {
+            if from == stage2_path || to == peer {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            fs::rename(from, to)
+        };
+        let err2 = swap_folders(
+            data.path(),
+            &peer,
+            trash2,
+            Some(stage2),
+            true,
+            &mut fail_both,
+        )
+        .unwrap_err();
+        assert!(err2.contains("is now in"), "{err2}");
+        recover_staged_solo_locked(data.path()).unwrap();
+        assert_eq!(
+            fs::read(trash2_path.join("peer").join("keep.txt")).unwrap(),
+            b"important"
+        );
     }
 }

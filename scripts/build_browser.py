@@ -1,4 +1,5 @@
 import argparse
+import gzip
 import os
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ PLATFORMS = {
     "aarch64-unknown-linux-gnu": ("linux-arm64", "linux/arm64"),
     "x86_64-apple-darwin": ("mac-x64", None),
     "aarch64-apple-darwin": ("mac-arm64", None),
+    "x86_64-pc-windows-msvc": ("win64", None),
 }
 
 LINUX_BASE = "ubuntu:22.04"
@@ -167,13 +169,29 @@ def build(version: str, target: str, out_dir: Path) -> Path:
         browser = work / "browser"
         browser.mkdir()
         unpack(zip_path, browser)
-        if not (browser / "chrome-headless-shell").is_file():
-            raise SystemExit(f"the {platform} download did not contain chrome-headless-shell")
+        executable = "chrome-headless-shell.exe" if platform == "win64" else "chrome-headless-shell"
+        if not (browser / executable).is_file():
+            raise SystemExit(f"the {platform} download did not contain {executable}")
         if docker_platform:
             bundle_linux(browser, docker_platform)
-        with tarfile.open(archive, "w:gz") as tar:
-            for path in sorted(browser.iterdir()):
-                tar.add(path, arcname=path.name)
+        entries = sorted(browser.rglob("*"), key=lambda path: path.relative_to(browser).as_posix())
+        with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                for path in entries:
+                    rel = path.relative_to(browser).as_posix()
+                    info = tar.gettarinfo(path, arcname=rel)
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = 0
+                    if platform == "win64":
+                        info.mode = 0o755 if info.isdir() else 0o644
+                    if info.isfile():
+                        with path.open("rb") as source:
+                            tar.addfile(info, source)
+                    else:
+                        tar.addfile(info)
     return archive
 
 

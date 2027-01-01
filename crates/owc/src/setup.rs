@@ -1,11 +1,17 @@
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read};
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use inquire::ui::{RenderConfig, Styled};
 use inquire::{Confirm, InquireError, Select, Text};
+#[cfg(not(unix))]
+use inquire::{Password, PasswordDisplayMode};
 use owc::Limits;
 use owc::display::{
     Theme, format_bytes, format_bytes_opt, format_cpu, format_cpu_millicores, parse_cpu_cores,
@@ -18,7 +24,9 @@ use owc_control::{
     peer_dir,
 };
 use owc_keys::FleetSecret;
+#[cfg(unix)]
 use rustix::fs::{CWD, RenameFlags, renameat_with};
+#[cfg(unix)]
 use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -86,6 +94,7 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .map_err(map_inquire_error)
 }
 
+#[cfg(unix)]
 fn write_all_fd(fd: BorrowedFd<'_>, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         match rustix::io::write(fd, data) {
@@ -98,6 +107,7 @@ fn write_all_fd(fd: BorrowedFd<'_>, mut data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn push_byte(buffer: &mut Vec<u8>, too_long: &mut bool, byte: u8) {
     if buffer.len() < MAX_INVITATION_INPUT {
         buffer.push(byte);
@@ -106,6 +116,7 @@ fn push_byte(buffer: &mut Vec<u8>, too_long: &mut bool, byte: u8) {
     }
 }
 
+#[cfg(unix)]
 fn pop_utf8_char(buffer: &mut Vec<u8>) {
     while let Some(byte) = buffer.pop() {
         if (byte & 0b1100_0000) != 0b1000_0000 {
@@ -114,6 +125,7 @@ fn pop_utf8_char(buffer: &mut Vec<u8>) {
     }
 }
 
+#[cfg(unix)]
 fn prompt_invitation() -> Result<Zeroizing<String>, String> {
     const BRACKETED_START: &[u8] = b"\x1b[200~";
     const BRACKETED_END: &[u8] = b"\x1b[201~";
@@ -311,6 +323,45 @@ fn prompt_invitation() -> Result<Zeroizing<String>, String> {
             drop(Zeroizing::new(err.into_bytes()));
             Err("invalid invitation".into())
         }
+    }
+}
+
+#[cfg(not(unix))]
+fn prompt_invitation() -> Result<Zeroizing<String>, String> {
+    if !io::stderr().is_terminal() {
+        return Err(TERMINAL.into());
+    }
+    let text = Password::new("Paste invitation (hidden):")
+        .without_confirmation()
+        .with_display_mode(PasswordDisplayMode::Hidden)
+        .with_render_config(render_config(&Theme::for_stderr()))
+        .prompt()
+        .map_err(map_inquire_error)?;
+    if text.len() > MAX_INVITATION_INPUT {
+        return Err("invitation too long".into());
+    }
+    Ok(Zeroizing::new(text))
+}
+
+fn make_stage_dir(data: &Path) -> Result<tempfile::TempDir, String> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(replace::STAGE_PREFIX);
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    builder.tempdir_in(data).map_err(|e| e.to_string())
+}
+
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        if to.try_exists()? || to.is_symlink() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        replace::rename_dir(from, to)
     }
 }
 
@@ -1120,11 +1171,7 @@ impl Start {
                 None => replace::stop_and_lock(data, found).await?,
             };
             let (source_saved, _) = Membership::load(&folder)?;
-            let stage = tempfile::Builder::new()
-                .prefix(replace::STAGE_PREFIX)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(data)
-                .map_err(|e| e.to_string())?;
+            let stage = make_stage_dir(data)?;
             self.limits.save(stage.path()).map_err(|e| e.to_string())?;
             let target_saved = match fleet {
                 Some(fleet) => network.initialise_fleet(stage.path(), fleet),
@@ -1148,9 +1195,7 @@ impl Start {
             write_manifest(&folder, &manifest)?;
             let previous = folder.join(owc::moving::PREVIOUS_DIR);
             if staged_exists {
-                if let Err(error) =
-                    renameat_with(CWD, &staged, CWD, &previous, RenameFlags::NOREPLACE)
-                {
+                if let Err(error) = rename_noreplace(&staged, &previous) {
                     let _ = owc::moving::remove_manifest(&folder);
                     return Err(format!("could not keep previous staged move: {error}"));
                 }
@@ -1158,9 +1203,9 @@ impl Start {
                 let _ = owc_store::sync_dir(data);
             }
             let stage_path = stage.keep();
-            if let Err(error) = renameat_with(CWD, &folder, CWD, &staged, RenameFlags::NOREPLACE) {
+            if let Err(error) = rename_noreplace(&folder, &staged) {
                 if staged_exists {
-                    let _ = fs::rename(&previous, &staged);
+                    let _ = replace::rename_dir(&previous, &staged);
                     let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);
@@ -1169,12 +1214,10 @@ impl Start {
                 return Err(format!("could not stage solo peer: {error}"));
             }
             let _ = owc_store::sync_dir(data);
-            if let Err(error) =
-                renameat_with(CWD, &stage_path, CWD, &folder, RenameFlags::NOREPLACE)
-            {
-                let _ = fs::rename(&staged, &folder);
+            if let Err(error) = rename_noreplace(&stage_path, &folder) {
+                let _ = replace::rename_dir(&staged, &folder);
                 if staged_exists {
-                    let _ = fs::rename(&previous, &staged);
+                    let _ = replace::rename_dir(&previous, &staged);
                     let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);
@@ -1198,11 +1241,7 @@ impl Start {
                 _ => None,
             };
             let setup_lock = replace::lock_setup(data)?;
-            let stage = tempfile::Builder::new()
-                .prefix(replace::STAGE_PREFIX)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(data)
-                .map_err(|e| e.to_string())?;
+            let stage = make_stage_dir(data)?;
             self.limits.save(stage.path()).map_err(|e| e.to_string())?;
             let saved = match fleet {
                 Some(fleet) => network.initialise_fleet(stage.path(), fleet),
@@ -1285,7 +1324,10 @@ mod tests {
 
     #[tokio::test]
     async fn failing_to_prepare_the_new_peer_leaves_the_old_one_in_place() {
+        #[cfg(unix)]
         let data = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(not(unix))]
+        let data = tempfile::tempdir().unwrap();
         let folder = peer_dir(data.path());
         fs::create_dir(&folder).unwrap();
         let old = Network::new(None).unwrap().initialise(&folder).unwrap();
@@ -1319,7 +1361,12 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("different network"), "{error}");
         assert_eq!(Membership::load(&folder).unwrap().0.peer, old.peer);
-        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+        let kept: Vec<_> = fs::read_dir(data.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| cfg!(unix) || name != ".setup.lock")
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
     }
 
     fn answered(limits: &mut Limits, answers: [&str; 3], retries: &[&str]) {

@@ -365,10 +365,11 @@ async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()
     for file in std::fs::read_dir(folder)? {
         let path = file?.path();
         if path.extension().is_some_and(|ends| ends == "store") {
-            use std::os::unix::fs::FileExt;
+            use std::io::{Seek, SeekFrom, Write};
             let first = std::fs::read(&path)?[0];
-            let file = std::fs::OpenOptions::new().write(true).open(&path)?;
-            file.write_all_at(&[first ^ 1], 0)?;
+            let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&[first ^ 1])?;
         }
     }
     let problems = a.doctor().await?.problems;
@@ -383,7 +384,7 @@ async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Result<()> {
-    use std::os::unix::fs::FileExt;
+    use std::io::{Seek, SeekFrom, Write};
     let ([a, b, reader], stores) = peers().await?;
     let holders = [&a, &b];
     share(&[&a, &b, &reader], &holders);
@@ -411,8 +412,9 @@ async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Resu
                 .find(|path| path.extension().is_some_and(|ends| ends == "store"))
                 .unwrap();
             let whole = std::fs::read(&store)?;
-            let file = std::fs::OpenOptions::new().write(true).open(&store)?;
-            file.write_all_at(&vec![0xff; whole.len()], 0)?;
+            let mut file = std::fs::OpenOptions::new().write(true).open(&store)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&vec![0xff; whole.len()])?;
             drop(pause);
             let error = run.next_rows().await.unwrap_err();
             let run = run
@@ -428,7 +430,8 @@ async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Resu
                 "the failed attempt is still open"
             );
             drop(run);
-            file.write_all_at(&whole, 0)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&whole)?;
         }
     }
     Ok(())

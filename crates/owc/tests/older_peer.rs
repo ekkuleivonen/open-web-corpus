@@ -54,12 +54,14 @@ impl Drop for Computer {
 
 impl Computer {
     async fn with_a_capture() -> Self {
-        let computer = Self(
-            tempfile::Builder::new()
-                .prefix("owc")
-                .tempdir_in("/tmp")
-                .unwrap(),
-        );
+        #[cfg(unix)]
+        let dir = tempfile::Builder::new()
+            .prefix("owc")
+            .tempdir_in("/tmp")
+            .unwrap();
+        #[cfg(not(unix))]
+        let dir = tempfile::Builder::new().prefix("owc").tempdir().unwrap();
+        let computer = Self(dir);
         computer
             .run(&["network", "create", "--yes", "--no-start"])
             .await;

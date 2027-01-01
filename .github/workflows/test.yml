@@ -26,7 +26,7 @@ jobs:
 
   windows-check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
@@ -34,8 +34,36 @@ jobs:
         with:
           key: windows-check-${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --all-targets -p owc-address -p owc-ai -p owc-body -p owc-browser -p owc-control -p owc-crawl -p owc-fetcher -p owc-flagger -p owc-keys -p owc-logs -p owc-parse -p owc-pattern -p owc-ranking -p owc-sql -p owc-store -p owc-update -- -D warnings
-      - run: cargo test -p owc-control -p owc-keys -p owc-logs -p owc-address -p owc-body -p owc-flagger -p owc-parse -p owc-pattern -p owc-ranking
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/cache@v4
+        with:
+          path: target/browser
+          key: browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/browser/pin.txt') }}
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --no-run -p owc --bin owc --test solo_mode
+      - name: Build and install pinned Windows browser
+        shell: pwsh
+        run: |
+          $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
+          $pin = (Get-Content crates/browser/pin.txt -First 1).Trim()
+          if (-not (Test-Path (Join-Path $env:OWC_BROWSER_HOME "$pin\.installed"))) {
+            python scripts/build_browser.py $pin x86_64-pc-windows-msvc dist-browser
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:OWC_BROWSER_ARCHIVES = Join-Path $PWD "dist-browser"
+          }
+          .\target\debug\owc.exe browser install
+      - name: Run Windows tests
+        shell: pwsh
+        run: |
+          $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
+          $env:OWC_DIRECT_ONLY = "1"
+          cargo nextest run -p owc-control -p owc-keys -p owc-logs -p owc-address -p owc-body -p owc-flagger -p owc-parse -p owc-pattern -p owc-ranking
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run -p owc-browser --lib --test render -E 'kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run -p owc --bin owc --test solo_mode -E 'kind(=bin) | test(=solo_peer_refuses_networking_and_promotes_in_place) | test(=solo_join_imports_captures_redirects_gzip_and_views_through_ranking) | test(=solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly) | test(=crash_between_staging_renames_recovers_solo_peer_and_move_keeps_local_views)'
 
   test:
     runs-on: ubuntu-latest

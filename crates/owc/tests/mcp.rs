@@ -32,11 +32,22 @@ fn owc_bin() -> &'static str {
     env!("CARGO_BIN_EXE_owc")
 }
 
+fn short_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    {
+        tempfile::Builder::new()
+            .prefix("owc")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::Builder::new().prefix("owc").tempdir().unwrap()
+    }
+}
+
 fn temp_data_dir() -> tempfile::TempDir {
-    let dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = short_tempdir();
     let peer = peer_dir(dir.path());
     std::fs::create_dir_all(&peer).unwrap();
     Network::new(None).unwrap().initialise(&peer).unwrap();
@@ -453,10 +464,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
 
 #[tokio::test]
 async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() {
-    let dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = short_tempdir();
     let peer_path = peer_dir(dir.path());
     std::fs::create_dir_all(&peer_path).unwrap();
     prepare_run_dir(&peer_path).unwrap();
@@ -928,10 +936,7 @@ async fn mcp_reports_peer_not_running() {
 
 #[tokio::test]
 async fn mcp_visualize_rejects_specs_it_cannot_draw_and_caps_samples() {
-    let dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = short_tempdir();
     let peer_path = peer_dir(dir.path());
     std::fs::create_dir_all(&peer_path).unwrap();
     prepare_run_dir(&peer_path).unwrap();
@@ -1456,7 +1461,7 @@ async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
     };
     use std::sync::{Arc, Mutex};
 
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = peer_dir(root.path());
     std::fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -1673,10 +1678,7 @@ async fn live_mcp_status_returns_removed_lock_without_not_in_this_fleet_error() 
             .await
             .unwrap()
     };
-    let host_dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let host_dir = short_tempdir();
     let host_data = host_dir.path().to_str().unwrap();
     let created = run_cli(&[
         "--data",
@@ -1708,10 +1710,7 @@ async fn live_mcp_status_returns_removed_lock_without_not_in_this_fleet_error() 
     );
     let ticket = std::fs::read(&invite_path).unwrap();
 
-    let member_dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let member_dir = short_tempdir();
     let member_data = member_dir.path().to_str().unwrap();
     let mut join = Command::new(owc_bin())
         .env("OWC_DIRECT_ONLY", "1")

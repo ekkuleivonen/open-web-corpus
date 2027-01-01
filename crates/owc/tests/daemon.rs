@@ -19,7 +19,6 @@ use owc_control::{
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_store::{Segment, Store, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
-use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -43,11 +42,22 @@ fn checked() -> DaemonOptions {
     }
 }
 
+fn short_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    {
+        tempfile::Builder::new()
+            .prefix("owc")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::Builder::new().prefix("owc").tempdir().unwrap()
+    }
+}
+
 fn short_dir() -> tempfile::TempDir {
-    let dir = tempfile::Builder::new()
-        .prefix("owc")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = short_tempdir();
     Network::new(None).unwrap().initialise(dir.path()).unwrap();
     dir
 }
@@ -201,7 +211,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut raw = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut raw = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut raw,
         &Request::crawl(CrawlArgs {
@@ -357,7 +367,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut wrong_version = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut wrong_version = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut wrong_version,
         &Request {
@@ -386,7 +396,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         ErrorCode::IncompatibleVersion
     );
 
-    let mut unknown_command = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut unknown_command = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut unknown_command,
         &Request {
@@ -429,7 +439,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         if command != 12 {
             request.fleet = None;
         }
-        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        let mut socket = owc_control::connect(dir.path()).await.unwrap();
         write_frame(&mut socket, &request).await.unwrap();
         let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
         let error = response.error.unwrap();
@@ -442,7 +452,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         Request::fleet("not-an-id".into(), Operation::Inspect),
         missing,
     ] {
-        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        let mut socket = owc_control::connect(dir.path()).await.unwrap();
         write_frame(&mut socket, &request).await.unwrap();
         let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
         assert_eq!(response, Response::fleet(Reply::Rejected));
@@ -553,7 +563,7 @@ async fn stalled_socket_subscriber_receives_the_end() {
     });
     wait::peer_answers(dir.path(), &daemon).await;
 
-    let mut stalled = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+    let mut stalled = owc_control::connect(dir.path()).await.unwrap();
     write_frame(
         &mut stalled,
         &Request::crawl(CrawlArgs {
@@ -953,7 +963,7 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
 #[tokio::test]
 async fn cli_lists_local_crawls_after_restart() {
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -1158,7 +1168,7 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
 #[tokio::test]
 async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -1365,12 +1375,13 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
     daemon.await.unwrap().unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let data = dir.path().to_path_buf();
-    let browser_home = tempfile::tempdir_in("/tmp").unwrap();
+    let browser_home = short_tempdir();
     let version = owc_browser::pin().version;
     std::os::unix::fs::symlink(
         check_page::browser_home().join(version),
@@ -1404,7 +1415,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
 
     let mut missing = Request::browser_sandbox(true);
     missing.allow_no_sandbox = None;
-    let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+    let mut raw = owc_control::connect(&data).await.unwrap();
     write_frame(&mut raw, &missing).await.unwrap();
     let invalid: Response = read_frame(&mut raw).await.unwrap().unwrap();
     assert_eq!(
@@ -1467,7 +1478,7 @@ async fn views_control_sql_and_cli_work_end_to_end() {
     use std::collections::BTreeMap;
 
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -1533,7 +1544,7 @@ async fn views_control_sql_and_cli_work_end_to_end() {
             req
         },
     ] {
-        let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+        let mut raw = owc_control::connect(&data).await.unwrap();
         write_frame(&mut raw, &missing).await.unwrap();
         let response: Response = read_frame(&mut raw).await.unwrap().unwrap();
         let err = response.error.unwrap();
@@ -1899,7 +1910,7 @@ async fn views_control_sql_and_cli_work_end_to_end() {
 #[tokio::test]
 async fn internet_drop_brief_blip_does_not_lock_while_sustained_drop_locks_and_unlocks() {
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -2026,12 +2037,12 @@ async fn internet_drop_brief_blip_does_not_lock_while_sustained_drop_locks_and_u
 #[tokio::test]
 async fn missing_browser_locks_with_browser_broken_and_refuses_cli_without_raw_errors() {
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
 
-    let empty_browser_home = tempfile::tempdir_in("/tmp").unwrap();
+    let empty_browser_home = short_tempdir();
     let options = DaemonOptions {
         browsers: Some(owc_browser::Browsers {
             home: empty_browser_home.path().to_path_buf(),
@@ -2085,7 +2096,7 @@ async fn missing_clock_reading_keeps_retrying_until_confirmed() {
     };
 
     let server = TestServer::start().await;
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = short_tempdir();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
     Network::new(None).unwrap().initialise(&data).unwrap();
@@ -2185,7 +2196,7 @@ async fn wrong_clock_peer_reports_wrong_clock_on_another_peers_board() {
         }
     });
 
-    let root_a = tempfile::tempdir_in("/tmp").unwrap();
+    let root_a = short_tempdir();
     let data_a = owc_control::peer_dir(root_a.path());
     fs::create_dir(&data_a).unwrap();
     Network::new(None).unwrap().initialise(&data_a).unwrap();
@@ -2219,7 +2230,7 @@ async fn wrong_clock_peer_reports_wrong_clock_on_another_peers_board() {
         .await
         .unwrap();
 
-    let root_b = tempfile::tempdir_in("/tmp").unwrap();
+    let root_b = short_tempdir();
     let data_b = owc_control::peer_dir(root_b.path());
     fs::create_dir(&data_b).unwrap();
     Network::join(&ticket)

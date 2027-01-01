@@ -120,10 +120,17 @@ fn checked_options() -> DaemonOptions {
 }
 
 fn temp_peer_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("owcb")
-        .tempdir_in("/tmp")
-        .unwrap()
+    #[cfg(unix)]
+    {
+        tempfile::Builder::new()
+            .prefix("owcb")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::Builder::new().prefix("owcb").tempdir().unwrap()
+    }
 }
 
 struct RunningPeer {
