@@ -42,7 +42,7 @@ jobs:
           path: target/browser
           key: browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/browser/pin.txt') }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo nextest run --workspace --no-run
+      - run: cargo nextest run --no-run -p owc --bin owc --test solo_mode
       - name: Build and install pinned Windows browser
         shell: pwsh
         run: |
@@ -59,7 +59,11 @@ jobs:
         run: |
           $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
           $env:OWC_DIRECT_ONLY = "1"
-          cargo nextest run --workspace --no-fail-fast -E 'package(=owc-control) | package(=owc-keys) | package(=owc-logs) | package(=owc-address) | package(=owc-body) | package(=owc-flagger) | package(=owc-parse) | package(=owc-pattern) | package(=owc-ranking) | (package(=owc-browser) & (kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot))) | (package(=owc) & (binary(=owc) | test(=solo_peer_refuses_networking_and_promotes_in_place)))'
+          cargo nextest run -p owc-control -p owc-keys -p owc-logs -p owc-address -p owc-body -p owc-flagger -p owc-parse -p owc-pattern -p owc-ranking
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run -p owc-browser --lib --test render -E 'kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo nextest run -p owc --bin owc --test solo_mode -E 'kind(=bin) | test(=solo_peer_refuses_networking_and_promotes_in_place)'
 
   test:
     runs-on: ubuntu-latest

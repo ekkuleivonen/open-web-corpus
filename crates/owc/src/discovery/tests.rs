@@ -659,7 +659,9 @@ async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let saved = Network::new(None).unwrap().initialise(root).unwrap();
-        let file = root.join(name);
+        let file = name
+            .split('/')
+            .fold(root.to_path_buf(), |path, part| path.join(part));
         if name.contains('/') {
             fs::create_dir_all(root.join("archive")).unwrap();
             fs::write(root.join("archive/open-123.warc.gz"), []).unwrap();
