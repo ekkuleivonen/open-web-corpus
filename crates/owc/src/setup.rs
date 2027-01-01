@@ -361,7 +361,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         if to.try_exists()? || to.is_symlink() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        fs::rename(from, to)
+        replace::rename_dir(from, to)
     }
 }
 
@@ -1205,7 +1205,7 @@ impl Start {
             let stage_path = stage.keep();
             if let Err(error) = rename_noreplace(&folder, &staged) {
                 if staged_exists {
-                    let _ = fs::rename(&previous, &staged);
+                    let _ = replace::rename_dir(&previous, &staged);
                     let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);
@@ -1215,9 +1215,9 @@ impl Start {
             }
             let _ = owc_store::sync_dir(data);
             if let Err(error) = rename_noreplace(&stage_path, &folder) {
-                let _ = fs::rename(&staged, &folder);
+                let _ = replace::rename_dir(&staged, &folder);
                 if staged_exists {
-                    let _ = fs::rename(&previous, &staged);
+                    let _ = replace::rename_dir(&previous, &staged);
                     let _ = owc_store::sync_dir(&folder);
                 }
                 let _ = owc::moving::remove_manifest(&folder);

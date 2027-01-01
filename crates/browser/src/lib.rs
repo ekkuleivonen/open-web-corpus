@@ -672,52 +672,27 @@ pub(crate) async fn launch_browser(
     proxy_addr: SocketAddr,
     window: (u32, u32),
     timeout: Duration,
-    allow_no_sandbox: bool,
+    _allow_no_sandbox: bool,
 ) -> Result<(
     LaunchedBrowser,
     chromiumoxide::handler::Handler,
     tempfile::TempDir,
 )> {
     let profiles = std::env::temp_dir();
-    let make_profile = || {
-        tempfile::Builder::new()
-            .prefix(&format!("{PROFILE}{}-", std::process::id()))
-            .tempdir_in(&profiles)
-    };
-    let profile = make_profile()?;
-    if env_test_no_sandbox() {
-        let (launched, handler) =
-            launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, true)
-                .await
-                .map_err(DidNotStart)?;
-        return Ok((launched, handler, profile));
-    }
-    match launch_windows_once(folder, profile.path(), proxy_addr, window, timeout, false).await {
-        Ok((launched, handler)) => Ok((launched, handler, profile)),
-        Err(message) => {
-            if !is_sandbox_error(&message) {
-                return Err(DidNotStart(message).into());
-            }
-            if !allow_no_sandbox {
-                return Err(SandboxUnavailable(message).into());
-            }
-            drop(profile);
-            let retry_profile = make_profile()?;
-            match launch_windows_once(
-                folder,
-                retry_profile.path(),
-                proxy_addr,
-                window,
-                timeout,
-                true,
-            )
-            .await
-            {
-                Ok((launched, handler)) => Ok((launched, handler, retry_profile)),
-                Err(retry_message) => Err(DidNotStart(retry_message).into()),
-            }
-        }
-    }
+    let profile = tempfile::Builder::new()
+        .prefix(&format!("{PROFILE}{}-", std::process::id()))
+        .tempdir_in(&profiles)?;
+    let (launched, handler) = launch_windows_once(
+        folder,
+        profile.path(),
+        proxy_addr,
+        window,
+        timeout,
+        env_test_no_sandbox(),
+    )
+    .await
+    .map_err(DidNotStart)?;
+    Ok((launched, handler, profile))
 }
 
 #[cfg(windows)]

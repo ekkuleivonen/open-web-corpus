@@ -63,7 +63,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo nextest run -p owc-browser --lib --test render -E 'kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo nextest run -p owc --bin owc --test solo_mode -E 'kind(=bin) | test(=solo_peer_refuses_networking_and_promotes_in_place)'
+          cargo nextest run -p owc --bin owc --test solo_mode -E 'kind(=bin) | test(=solo_peer_refuses_networking_and_promotes_in_place) | test(=solo_join_imports_captures_redirects_gzip_and_views_through_ranking) | test(=solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly) | test(=crash_between_staging_renames_recovers_solo_peer_and_move_keeps_local_views)'
 
   test:
     runs-on: ubuntu-latest
