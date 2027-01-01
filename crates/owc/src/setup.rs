@@ -1324,7 +1324,10 @@ mod tests {
 
     #[tokio::test]
     async fn failing_to_prepare_the_new_peer_leaves_the_old_one_in_place() {
+        #[cfg(unix)]
         let data = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(not(unix))]
+        let data = tempfile::tempdir().unwrap();
         let folder = peer_dir(data.path());
         fs::create_dir(&folder).unwrap();
         let old = Network::new(None).unwrap().initialise(&folder).unwrap();
@@ -1358,7 +1361,12 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("different network"), "{error}");
         assert_eq!(Membership::load(&folder).unwrap().0.peer, old.peer);
-        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+        let kept: Vec<_> = fs::read_dir(data.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| cfg!(unix) || name != ".setup.lock")
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
     }
 
     fn answered(limits: &mut Limits, answers: [&str; 3], retries: &[&str]) {
