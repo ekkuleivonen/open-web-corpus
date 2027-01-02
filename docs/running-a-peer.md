@@ -308,7 +308,7 @@ It works with a Linux computer (x86-64 or ARM64) with glibc 2.35 or newer, as in
 
 **The computer that is alone moves.** A new laptop that adds your server joins the server’s network, not the other way round. If both already share a network with others, OWC asks which one to keep; in a terminal, use `--keep mine` or `--keep theirs`. Pages your computers fetched [come along](#move-to-another-network). A computer that is already in the same network as someone else’s must have its peer deleted first.
 
-To add a Mac or Windows PC, or a computer without SSH, run `owc fleet invite desktop.invitation`, transfer the file privately, run `owc join --stdin < desktop.invitation` on the other computer and delete both copies. (On macOS and Linux you can also add a Linux server over SSH directly from the app; SSH setup is not available from Windows.) The file contains **your fleet secret**. Never publish it.
+To add a Mac or Windows PC, or a computer without SSH, run `owc fleet invite desktop.invitation`, transfer the file privately, and accept it on the other computer—open the file in the desktop app (**Join a network** or **Join another network…**), run `owc join` and paste its contents at the hidden prompt, or in a Unix shell or Windows `cmd.exe` run `owc join --stdin < desktop.invitation`—then delete both copies. (On macOS and Linux you can also add a Linux server over SSH directly from the app; SSH setup is not available from Windows.) The file contains **your fleet secret**. Never publish it.
 
 If the connection drops, add the computer again to finish.
 

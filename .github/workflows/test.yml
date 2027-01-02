@@ -114,8 +114,8 @@ jobs:
               Write-Error "Second local user unexpectedly connected to control named pipe"
               exit 1
             }
-            if ($stderr -notmatch 'Access is denied|PermissionDenied|os error 5') {
-              Write-Error "Expected access denied from second user, got:`n$stderr"
+            if ($stderr.Trim() -notmatch '^owc: Access is denied') {
+              Write-Error "Expected bare pipe access denied from second user, got:`n$stderr"
               exit 1
             }
             Write-Host "Cross-account pipe access denied as expected: $($stderr.Trim())"

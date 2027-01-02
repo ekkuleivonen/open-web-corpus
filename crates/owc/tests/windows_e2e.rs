@@ -241,6 +241,22 @@ async fn solo_peer_doctor_and_status_succeed_on_windows() {
     );
     let _guard = PeerGuard { data: data.clone() };
 
+    let status = Command::new(owc_bin())
+        .arg("--data")
+        .arg(&data)
+        .args(["status", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "owc status failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status_json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status_json["peer"]["solo"], Value::Bool(true));
+
     let doctor = Command::new(owc_bin())
         .arg("--data")
         .arg(&data)
