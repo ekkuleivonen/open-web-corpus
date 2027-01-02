@@ -778,6 +778,11 @@ async fn a_peer_is_not_deleted_while_its_pages_are_only_claimed_elsewhere() -> R
         copies.damage(at)?;
     }
     let mut leaving = peer.leave(peer.endpoint.id()).await.unwrap();
+    let mut board = copies.board.clone();
+    board.retain(|offer| offer.id != peer.endpoint.id().to_string());
+    for other in &copies.peers {
+        other.service.keep.refresh(board.clone());
+    }
     let decision = leaving.request(Delete).await;
     assert!(matches!(decision, Decision::Unconfirmed(h) if h.without_copy == 1));
     let marker = copies.peers[6].dir.path().join(crate::network::DELETING);
@@ -797,12 +802,11 @@ async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Resul
     let chunk = copies.files[0];
     let fetched = tempfile::NamedTempFile::new()?;
     let proving = asking.service.in_use.prove(chunk.hash).await;
-    let mut fetch = std::pin::pin!(other.service.fetch_chunk(
-        asking.id(),
-        SITE,
-        chunk,
-        &fetched
-    ));
+    let mut fetch = std::pin::pin!(
+        other
+            .service
+            .fetch_chunk(asking.id(), SITE, chunk, &fetched)
+    );
     let early = timeout(Duration::from_millis(500), &mut fetch).await;
     assert!(early.is_err() && fs::read(fetched.path())?.is_empty());
     let wanted = vec![(SITE.to_owned(), vec![chunk.hash])];
