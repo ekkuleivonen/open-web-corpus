@@ -29,7 +29,10 @@ async def run(args):
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
     print(f"test server ready: main {app.bind}:{app.port}, control {app.bind}:{app.control_port}, "
           f"canary 127.0.0.1:{app.canary_port}, log {app.log_path}, "
           f"{len(app.replay.saved)} saved responses", flush=True)

@@ -1,6 +1,6 @@
 # Getting started
 
-Start in [solo mode](glossary.md) on macOS or Linux, collect a few pages and query them. Solo mode is your local starting point—when you’re ready to share a collection, you can create a network or join one with an invitation and bring your saved pages along.
+Start in [solo mode](glossary.md) on macOS, Linux or Windows, collect a few pages and query them. Solo mode is your local starting point—when you’re ready to share a collection, you can create a network or join one with an invitation and bring your saved pages along.
 
 Choose either the **desktop app** (recommended) or the **headless command line**.
 
@@ -16,7 +16,9 @@ curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh
 
 This installs the desktop app, links `owc` into `~/.local/bin` (adding it to your `PATH` if needed) and downloads the headless browser OWC uses to render JavaScript pages.
 
-Open **Open Web Corpus**. On first launch, the app starts a local peer in solo mode in `~/.local/share/owc` automatically—no network setup needed. Once the peer’s browser check finishes, the app opens straight into your workspace (if it shows a lock screen—for example, Ubuntu 24.04 blocking the browser sandbox—follow the fix shown on screen, or see [the browser and a complete peer](running-a-peer.md#the-browser-and-a-complete-peer)).
+On **Windows 10/11 (x86-64)**, download and run `Open-Web-Corpus-Setup.exe` from [GitHub Releases](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). It installs per user into `%LOCALAPPDATA%\Open Web Corpus` with no Administrator prompt and adds `owc.exe` to your user `PATH` (open a new PowerShell window to pick up `owc`).
+
+Open **Open Web Corpus**. On first launch, the app starts a local peer in solo mode in `~/.local/share/owc` (or `%LOCALAPPDATA%\owc` on Windows) automatically—no network setup needed. Once the peer’s browser check finishes, the app opens straight into your workspace (if it shows a lock screen—for example, Ubuntu 24.04 blocking the browser sandbox—follow the fix shown on screen, or see [the browser and a complete peer](running-a-peer.md#the-browser-and-a-complete-peer)).
 
 ### 2. Collect a few pages
 
@@ -64,7 +66,9 @@ On macOS or Linux (x86-64 or ARM64; Linux needs glibc 2.35 or newer):
 curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 ```
 
-Open a new terminal (or run the `PATH` line the installer prints), then check:
+On Windows 10/11 (x86-64), download `owc-x86_64-pc-windows-msvc.zip` from [GitHub Releases](https://github.com/ekkuleivonen/open-web-corpus/releases/latest) and extract `owc.exe` into a folder on your `PATH`.
+
+Open a new terminal or PowerShell window (or run the `PATH` line the installer prints), then check:
 
 ```sh
 owc --version
@@ -127,7 +131,7 @@ owc peer stop
 
 Stopping keeps your captures and keys. Run `owc peer start` to resume later.
 
-A peer in the default folder (`~/.local/share/owc`) installs a [boot service](running-a-peer.md#automatic-startup-after-a-reboot) so it starts after a reboot and restarts after a crash, while `owc peer stop` keeps it stopped until you start it again.
+A peer in the default folder (`~/.local/share/owc` on macOS and Linux, `%LOCALAPPDATA%\owc` on Windows) registers [automatic startup](running-a-peer.md#automatic-startup-after-a-reboot) so it starts after a reboot or sign-in, while `owc peer stop` keeps it stopped until you start it again.
 
 ---
 
@@ -150,7 +154,7 @@ Check `owc status` on both computers after connecting: the network ID should mat
 
 ## Run an isolated trial
 
-If you already run a peer in `~/.local/share/owc` and want a disposable sandbox without touching it, pass `--data` on every command:
+If you already run a peer in the default folder and want a disposable sandbox without touching it, pass `--data` on every command:
 
 ```sh
 owc_data=$(mktemp -d /tmp/owc-trial-XXXXXX)
@@ -161,4 +165,6 @@ owc --data "$owc_data" sql "SELECT site, host, pages, captures FROM hosts"
 owc --data "$owc_data" peer stop
 ```
 
-Each `--data` folder downloads its own browser (~130 MB) on first start and never installs a boot service. Once stopped, you can delete `"$owc_data"` to remove the trial completely.
+On Windows PowerShell, pass `--data "$env:TEMP\owc-trial"` on each command instead.
+
+Each `--data` folder downloads its own browser (~130 MB) on first start and never installs a boot service. Once stopped, you can delete the trial folder to remove the trial completely.

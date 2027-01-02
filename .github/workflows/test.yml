@@ -42,7 +42,7 @@ jobs:
           path: target/browser
           key: browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/browser/pin.txt') }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo nextest run --no-run -p owc --lib --bin owc --test solo_mode --test windows_update
+      - run: cargo nextest run --no-run -p owc --lib --bin owc --test solo_mode --test windows_update --test windows_e2e --test mcp
       - name: Build and install pinned Windows browser
         shell: pwsh
         run: |
@@ -65,7 +65,67 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo nextest run -p owc-browser --lib --test render -E 'kind(=lib) | test(=sandboxed_check_succeeds_without_no_sandbox) | test(=spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo nextest run -p owc --lib --bin owc --test solo_mode --test windows_update -E 'kind(=bin) | test(=discovery::tests::system_proxy_url_reads_http_https_credentials_and_respects_no_proxy) | test(=discovery::tests::relayed_peer_connects_through_http_connect_proxy) | test(=solo_peer_refuses_networking_and_promotes_in_place) | test(=solo_join_imports_captures_redirects_gzip_and_views_through_ranking) | test(=solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly) | test(=crash_between_staging_renames_recovers_solo_peer_and_move_keeps_local_views) | binary(=windows_update)'
+          cargo nextest run -p owc --lib --bin owc --test solo_mode --test windows_update --test windows_e2e --test mcp -E 'kind(=bin) | test(browser::tests::) | test(=discovery::tests::system_proxy_url_reads_http_https_credentials_and_respects_no_proxy) | test(=discovery::tests::relayed_peer_connects_through_http_connect_proxy) | test(=solo_peer_refuses_networking_and_promotes_in_place) | test(=solo_join_imports_captures_redirects_gzip_and_views_through_ranking) | test(=solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly) | test(=crash_between_staging_renames_recovers_solo_peer_and_move_keeps_local_views) | binary(=windows_update) | binary(=windows_e2e) | test(=mcp_crawl_status_and_sql_end_to_end) | test(=all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors)'
+      - name: Verify cross-account named pipe denial
+        shell: pwsh
+        run: |
+          $env:OWC_BROWSER_HOME = Join-Path $PWD "target\browser"
+          $env:OWC_DIRECT_ONLY = "1"
+          $user = "owc_pipe_test"
+          $plain = "OwcPipeTest!2027"
+          $pw = ConvertTo-SecureString $plain -AsPlainText -Force
+          $dir = "C:\owc-pipe-test"
+          $data = Join-Path $dir "data"
+          $owc = Join-Path $dir "owc.exe"
+          $errFile = Join-Path $dir "probe.err"
+          $outFile = Join-Path $dir "probe.out"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          Copy-Item .\target\debug\owc.exe $owc -Force
+          try {
+            if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
+              Remove-LocalUser -Name $user
+            }
+            New-LocalUser -Name $user -Password $pw | Out-Null
+            & $owc --data $data network create --solo --yes
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Failed to start solo peer for cross-account pipe test"
+              exit 1
+            }
+            & $owc --data $data status
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Owner could not reach its own peer over named pipe"
+              exit 1
+            }
+            icacls $dir /grant "${user}:(OI)(CI)(RX)" | Out-Null
+            New-Item -ItemType File -Force -Path $errFile, $outFile | Out-Null
+            icacls $errFile /grant "${user}:(M)" | Out-Null
+            icacls $outFile /grant "${user}:(M)" | Out-Null
+            $cred = New-Object System.Management.Automation.PSCredential($user, $pw)
+            $proc = Start-Process -FilePath $owc -ArgumentList @('--data', $data, 'status') -Credential $cred -WorkingDirectory $dir -RedirectStandardOutput $outFile -RedirectStandardError $errFile -NoNewWindow -PassThru
+            $null = $proc.Handle
+            if (-not $proc.WaitForExit(30000)) {
+              $proc.Kill()
+              Write-Error "Cross-account owc status timed out"
+              exit 1
+            }
+            $stderr = Get-Content -Path $errFile -Raw
+            if ($proc.ExitCode -eq 0) {
+              Write-Error "Second local user unexpectedly connected to control named pipe"
+              exit 1
+            }
+            if ($stderr.Trim() -notmatch '^owc: Access is denied') {
+              Write-Error "Expected bare pipe access denied from second user, got:`n$stderr"
+              exit 1
+            }
+            Write-Host "Cross-account pipe access denied as expected: $($stderr.Trim())"
+          } finally {
+            & $owc --data $data peer stop 2>$null | Out-Null
+            if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
+              Remove-LocalUser -Name $user
+            }
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          }
 
   test:
     runs-on: ubuntu-latest
