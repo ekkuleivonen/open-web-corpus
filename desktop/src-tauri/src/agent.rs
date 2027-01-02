@@ -770,7 +770,7 @@ while True:
 
     #[tokio::test]
     async fn control_proxy_forwards_traffic_and_stops_when_closed_fires() {
-        let upstream_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let upstream_dir = crate::test_tempdir();
         let upstream_path = upstream_dir.path().join("upstream.sock");
         let upstream_listener = ControlListener::bind_path(&upstream_path).unwrap();
         let server_task = tokio::spawn(async move {
@@ -885,7 +885,7 @@ while True:
 
     #[tokio::test]
     async fn control_proxy_via_session_enforces_peer_confirmation_and_network_id() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let data = dir.path().join("data");
         let book = dir.path().join("computers.json");
         let network_id = "abcd".repeat(16);
@@ -986,7 +986,7 @@ while True:
 
     #[tokio::test]
     async fn agent_sessions_multi_turn_permissions_cancel_and_close() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let script_path = dir.path().join("mock_desktop_acp.py");
         write_mock_acp_script(&script_path);
         let agent_cmd = format!("python3 {}", script_path.display());
@@ -1147,7 +1147,7 @@ while True:
 
     #[tokio::test]
     async fn sql_fix_refuses_changes_without_asking_and_closes_mid_turn() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let script_path = dir.path().join("mock_sql_fix_acp.py");
         write_mock_acp_script(&script_path);
         let (_closed_tx, closed_rx) = watch::channel(false);
@@ -1221,7 +1221,7 @@ while True:
 
     #[tokio::test]
     async fn agent_session_closes_and_reports_when_connection_changes() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let script_path = dir.path().join("mock_disconnect_acp.py");
         write_mock_acp_script(&script_path);
         let agent_cmd = format!("python3 {}", script_path.display());
