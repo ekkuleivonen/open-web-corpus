@@ -4,5 +4,5 @@ use owc_control::remote::Remote;
 
 pub mod update;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -44,7 +44,7 @@ fn failure(code: Option<i32>) -> &'static str {
 }
 
 fn local_command(data: &Path, args: &[&str]) -> Result<Command, String> {
-    let mut command = Command::new(bundled_owc()?);
+    let mut command = crate::owc_command(&bundled_owc()?);
     command.arg("--data").arg(data).args(args);
     Ok(command)
 }
@@ -99,7 +99,7 @@ pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Optio
     compatible_peer(&read(ssh.as_deref(), data.as_deref(), &["status", "--json"]).await?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use owc_control::remote::status;

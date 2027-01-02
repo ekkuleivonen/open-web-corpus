@@ -16,6 +16,7 @@ async fn each_format_is_kept_and_read_as_decision_29_says() {
         ("/data.json", Format::Json, "application/json"),
         ("/data.csv", Format::Csv, "text/csv"),
         ("/data.tsv", Format::Tsv, "text/tab-separated-values"),
+        ("/drawing.svg", Format::Xml, "image/svg+xml"),
         ("/notes.txt", Format::Unparsed, "text/plain"),
         ("/robots.txt", Format::Unparsed, "text/plain"),
         (
@@ -37,22 +38,33 @@ async fn each_format_is_kept_and_read_as_decision_29_says() {
 }
 
 #[tokio::test]
-async fn a_binary_body_is_archived_without_becoming_a_document() {
+async fn a_binary_answer_is_flagged_and_stopped_without_keeping_its_body() {
     let server = TestServer::start().await;
-    for (path, media_type) in [
-        ("/paper.pdf", "application/pdf"),
-        ("/mislabelled/binary-as-html", "text/html"),
+    let fetcher = server.fetcher();
+    for (host, path, media_type) in [
+        ("formats.test", "/paper.pdf", "application/pdf"),
+        ("formats.test", "/mislabelled/binary-as-html", "text/html"),
+        ("size.test", "/unfinished/image", "image/png"),
+        ("size.test", "/unfinished/mislabelled", "text/html"),
+        ("size.test", "/unfinished/gzip", "text/html"),
     ] {
-        let capture = server.fetch("formats.test", path).await;
+        let capture = fetcher.fetch(&server.url(host, path)).await;
         assert_eq!(capture.flag, Some(Flag::NotText), "{path}");
+        assert_eq!(capture.http_status, Some(200), "{path}");
         assert_eq!(capture.media_type.as_deref(), Some(media_type), "{path}");
-        assert_eq!(
-            capture.body.unwrap().len() as u64,
-            capture.byte_length.unwrap()
-        );
+        assert!(capture.body.is_none(), "{path}");
         assert!(capture.document.is_none(), "{path}");
+        assert!(capture.byte_length.is_none(), "{path}");
         assert!(capture.format.is_none(), "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_redirect_that_claims_to_be_an_image_is_still_a_redirect() {
+    let server = TestServer::start().await;
+    let capture = server.fetch("size.test", "/redirect-as-image").await;
+    assert!(!capture.is_flagged(), "{capture:?}");
+    assert_eq!(capture.redirect_url.unwrap().path(), "/terms");
 }
 
 #[tokio::test]

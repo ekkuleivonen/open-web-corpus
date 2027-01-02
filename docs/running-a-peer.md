@@ -716,7 +716,7 @@ On an archiver, look in `peer/archive/YYYY-MM-DD/` for sealed chunks. Work on a 
 
 This build can’t read older per-site WARC, Arrow or Parquet archives. When you create or join a network, the review shows where their WARC files are and offers to delete them.
 
-A complete fetch has linked WARC 1.1 metadata, request and response records, each compressed separately. The response body is what the HTTP client received **before** decoding `Content-Encoding`, even for binary files. This is not a packet recording. OWC represents the exchange as HTTP/1.1, reconstructs the host and status line and leaves out transfer framing already removed by the client. The signed capture includes the client’s headers, including repeated values, and a separate hash of the original body. OWC doesn’t infer the fetching country from the site’s address.
+A complete fetch has linked WARC 1.1 metadata, request and response records, each compressed separately. The response body is what the HTTP client received **before** decoding `Content-Encoding`. This is not a packet recording. OWC represents the exchange as HTTP/1.1, reconstructs the host and status line and leaves out transfer framing already removed by the client. The signed capture includes the client’s headers, including repeated values, and a separate hash of the original body. OWC doesn’t infer the fetching country from the site’s address.
 
 For example, on a stopped copy, use Python with `warcio` installed. Replace the file name and address with your own. `raw_stream` reads the body without undoing the site’s gzip compression:
 
@@ -734,7 +734,7 @@ with open('example.warc.gz', 'rb') as archive:
         raise SystemExit('No complete response for this address in this file')
 ```
 
-The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. A page that passes the [transfer limit](glossary.md#crawling) keeps what it showed by then. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. Keeping binary files uses extra disk space.
+The default limit is 24 MiB both before and after gzip decompression. A refused, interrupted or over-limit fetch has metadata but no complete response. A page that passes the [transfer limit](glossary.md#crawling) keeps what it showed by then. Check `captures.flags` in the [SQL reference](schema.md#captures). A complete HTTP error response, such as a 404, can still have a body. OWC keeps text and structured documents only. It records a PDF, image, video or other binary response with the flag `not_text` and without its body. Binary files archived by 0.1.35 or earlier stay in the archive. If you move that archive to another network, their records move but the files don’t.
 
 ## Check the collection
 

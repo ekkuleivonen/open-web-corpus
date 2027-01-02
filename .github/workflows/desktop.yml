@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", ".cargo/config.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", ".cargo/config.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -51,3 +51,217 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/owc-chrome-headless-shell
           fi
       - run: make desktop-lint
+
+  windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-desktop-${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml', '.cargo/config.toml', 'desktop/src-tauri/.cargo/config.toml') }}
+          workspaces: |
+            .
+            desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and test desktop frontend
+        shell: pwsh
+        run: |
+          cd desktop
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+      - name: Build sidecar and lint desktop Rust
+        shell: pwsh
+        run: |
+          cargo build -p owc --bin owc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path desktop\src-tauri\binaries | Out-Null
+          Copy-Item target\debug\owc.exe desktop\src-tauri\binaries\owc-x86_64-pc-windows-msvc.exe -Force
+          cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Test desktop Rust on Windows
+        shell: pwsh
+        run: |
+          $env:OWC_DIRECT_ONLY = "1"
+          $env:OWC_NO_BROWSER = "1"
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Build and verify Windows NSIS installer
+        shell: pwsh
+        run: |
+          cd desktop
+          npm run tauri build -- --debug --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installers = @(Get-ChildItem src-tauri\target\debug\bundle\nsis\*-setup.exe)
+          if ($installers.Count -ne 1) {
+            Write-Error "Expected one NSIS installer, found $($installers.Count)"
+            exit 1
+          }
+          $installer = $installers[0].FullName
+          Write-Host "Built NSIS installer: $installer"
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $origPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $sentinel = '%OWC_TEST_KEEP%\bin'
+          $seeded = if ($origPath) { "$origPath;$sentinel" } else { $sentinel }
+          $envKey.SetValue('Path', $seeded, 'ExpandString')
+          $envKey.Close()
+          $proc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          $null = $proc.Handle
+          if (-not $proc.WaitForExit(120000)) {
+            $proc.Kill()
+            Write-Error "Silent NSIS install timed out after 120s"
+            exit 1
+          }
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "Silent NSIS install failed with exit code $($proc.ExitCode)"
+            exit 1
+          }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Open Web Corpus'
+          $installedOwc = Join-Path $installDir 'owc.exe'
+          $installedDesktop = Join-Path $installDir 'owc-desktop.exe'
+          if (-not (Test-Path $installedDesktop)) {
+            Write-Error "Missing owc-desktop.exe in $installDir"
+            exit 1
+          }
+          if (-not (Test-Path $installedOwc)) {
+            Write-Error "Missing owc.exe in $installDir"
+            exit 1
+          }
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) {
+            Write-Error "Could not find Visual Studio VC tools via vswhere"
+            exit 1
+          }
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) {
+            Write-Error "Could not find dumpbin.exe under $vsPath"
+            exit 1
+          }
+          foreach ($exe in @($installedOwc, $installedDesktop)) {
+            $deps = (& $dumpbin /dependents $exe | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $deps -notmatch 'KERNEL32\.dll') {
+              Write-Error "dumpbin failed for ${exe}:`n$deps"
+              exit 1
+            }
+            if ($deps -match 'VCRUNTIME140|MSVCP140') {
+              Write-Error "$exe links the dynamic MSVC runtime:`n$deps"
+              exit 1
+            }
+          }
+          $versionOut = (& $installedOwc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $versionOut.StartsWith('owc ')) {
+            Write-Error "Unexpected owc --version output: $versionOut"
+            exit 1
+          }
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $afterInstallPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $kind = $envKey.GetValueKind('Path')
+          $envKey.Close()
+          $entries = @($afterInstallPath -split ';' | Where-Object { $_ -ne '' })
+          if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') })) {
+            Write-Error "User PATH missing install dir '$installDir': $afterInstallPath"
+            exit 1
+          }
+          if (-not ($entries -contains $sentinel)) {
+            Write-Error "User PATH lost or expanded sentinel '$sentinel': $afterInstallPath"
+            exit 1
+          }
+          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            Write-Error "Expected ExpandString for user PATH, got $kind"
+            exit 1
+          }
+          $env:OWC_DIRECT_ONLY = '1'
+          $env:OWC_NO_BROWSER = '1'
+          $defaultData = Join-Path $env:LOCALAPPDATA 'owc'
+          if (Test-Path $defaultData) {
+            Remove-Item -Recurse -Force $defaultData
+          }
+          & $installedOwc network create --solo --yes
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Creating solo peer failed"
+            exit 1
+          }
+          & $installedOwc status
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Solo peer is not running before reinstall"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runBefore = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
+          if ($null -eq $runBefore) {
+            Write-Error "Expected HKCU Run entry before reinstall"
+            exit 1
+          }
+          $reinstallProc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          $null = $reinstallProc.Handle
+          if (-not $reinstallProc.WaitForExit(120000)) {
+            $reinstallProc.Kill()
+            Write-Error "Silent NSIS reinstall while peer running timed out after 120s"
+            exit 1
+          }
+          if ($reinstallProc.ExitCode -ne 0) {
+            Write-Error "Silent NSIS reinstall while peer running failed with exit code $($reinstallProc.ExitCode)"
+            exit 1
+          }
+          & $installedOwc status
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Reinstall did not restart the running peer"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runAfterReinstall = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
+          if ($null -eq $runAfterReinstall) {
+            Write-Error "Reinstall lost HKCU Run entry"
+            exit 1
+          }
+          $uninstaller = Join-Path $installDir 'uninstall.exe'
+          Start-Process -FilePath $uninstaller -ArgumentList '/S'
+          $deadline = (Get-Date).AddSeconds(60)
+          $removed = $false
+          while ((Get-Date) -lt $deadline) {
+            $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+            $curPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $envKey.Close()
+            $curEntries = @($curPath -split ';' | Where-Object { $_ -ne '' })
+            $hasDir = $curEntries | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }
+            if (-not (Test-Path $installedDesktop) -and -not (Test-Path $installedOwc) -and -not $hasDir) {
+              $removed = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $removed) {
+            Write-Error "Silent NSIS uninstall did not clean up $installDir and user PATH in time"
+            exit 1
+          }
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $afterUninstallPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $envKey.Close()
+          if (-not (@($afterUninstallPath -split ';') -contains $sentinel)) {
+            Write-Error "Uninstall lost sentinel '$sentinel': $afterUninstallPath"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runLeftover = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
+          if ($null -ne $runLeftover) {
+            Write-Error "Uninstall left HKCU Run entry behind: $runLeftover"
+            exit 1
+          }
+          if (-not (Test-Path (Join-Path $defaultData 'peer'))) {
+            Write-Error "Uninstall deleted user peer data in $defaultData"
+            exit 1
+          }
+          Remove-Item -Recurse -Force $defaultData
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $envKey.SetValue('Path', $origPath, 'ExpandString')
+          $envKey.Close()

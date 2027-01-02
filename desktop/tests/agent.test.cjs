@@ -3204,10 +3204,11 @@ test("two crawls settling together wake the Agent for one turn", async (t) => {
 });
 
 test("a queued stall is replaced when the Agent waits again and the crawl becomes ready", async (t) => {
-  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  const { ui, emit, update, watch, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
   const queued = () => ui.getResearch().active.agent.queuedPrompts.map((entry) => entry.crawlWakeup.context);
   await update();
   assert.deepEqual(queued().map((context) => context.stalledIndexing), [true]);
+  watch.stallTimeoutMs = 60_000;
   await ui.click("Resume when done");
   await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
   assert.deepEqual(queued().map((context) => [context.stalledIndexing, context.readyCaptures]), [[false, 12]]);

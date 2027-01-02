@@ -4,6 +4,7 @@ use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
 use owc_body::MAX_BODY;
 use owc_keys::FleetBinding;
+use owc_parse::is_text;
 use url::Url;
 
 use crate::archive::{MAX_METADATA, Metadata, decompress};
@@ -38,6 +39,10 @@ impl FormerPeer {
         record.network_id = self.fleet.network_id.into();
         record.fleet_signature = self.fleet.signature.to_bytes().into();
         record.follows = follows.map(Into::into);
+        if record.fingerprint.is_none() {
+            record.body_sha256 = None;
+            record.byte_length = None;
+        }
         record
     }
 
@@ -53,7 +58,7 @@ impl FormerPeer {
         SignedCapture::prepare(
             &self.key,
             self.record(&original.record, follows),
-            original.body.clone(),
+            original.document.as_ref().and(original.body.clone()),
             original.document.clone(),
         )
     }
@@ -111,6 +116,23 @@ impl SignedCapture {
             body,
             document,
         })
+    }
+
+    pub fn delivered(
+        peer: EndpointId,
+        encoded: Vec<u8>,
+        signature: [u8; 64],
+        bytes: Bytes,
+    ) -> io::Result<Self> {
+        let capture = Self::from_peer(peer, encoded, signature, bytes, None)?;
+        let rendered = capture.record.fetch_method == "browser";
+        let text = capture.document.as_deref().is_some_and(|document| {
+            is_text(document) || rendered && std::str::from_utf8(document).is_ok()
+        });
+        if capture.body.is_some() && !text {
+            return Err(corrupt("a new capture can only carry text".into()));
+        }
+        Ok(capture)
     }
 
     pub fn from_peer(

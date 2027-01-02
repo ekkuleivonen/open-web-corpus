@@ -26,7 +26,7 @@ test("the split-holder checks use the desktop’s exact Browse reads and SQL dra
   const file = path.join(__dirname, "../../crates/owc/src/running_peer/tests/sealed/distributed/browse.sql");
   const queries = statements.join(";\n\n") + ";\n";
   if (process.env.OWC_WRITE_ANSWERS) fs.writeFileSync(file, queries);
-  assert.equal(fs.readFileSync(file, "utf8"), queries);
+  assert.equal(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n"), queries);
 });
 
 function peer(t) {

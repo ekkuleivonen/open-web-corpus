@@ -306,7 +306,7 @@ async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
 }
 
 #[tokio::test]
-async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted_capture() {
+async fn the_archive_keeps_gzip_as_sent_and_no_body_of_a_binary_or_interrupted_response() {
     let server = TestServer::start().await;
     let mut peer = Peer::new(&server).await;
     for pattern in [
@@ -332,7 +332,8 @@ async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted
     assert!(interrupted.document.is_none());
     let binary = peer.stored("formats.test").pop().unwrap();
     assert_eq!(binary.record.flag.as_deref(), Some("not_text"));
-    assert!(binary.record.body_sha256.is_some());
+    assert!(binary.record.body_sha256.is_none());
+    assert!(binary.record.byte_length.is_none());
     assert!(binary.document.is_none());
 }
 
@@ -475,7 +476,12 @@ async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_w
     let mut peer = Peer::with_fetcher(server.fetcher().with_browsers(browsers)).await;
     let data = peer.node.dir.path().to_owned();
     let logs = tracing::subscriber::set_default(owc_logs::subscriber(&data).unwrap());
-    for path in ["stray-bytes", "stepping-stone", "heavy"] {
+    for path in [
+        "stray-bytes",
+        "stepping-stone",
+        "heavy",
+        "rendered-control-byte",
+    ] {
         server
             .crawl(&mut peer, &format!("size.test/{path}"), None, 1)
             .await
@@ -485,7 +491,10 @@ async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_w
 
     let captures = peer.stored("size.test");
     let flags: Vec<_> = captures.iter().map(|c| c.record.flag.as_deref()).collect();
-    assert_eq!(flags, [None, Some("empty_shell"), Some("transfer_limit")]);
+    assert_eq!(
+        flags,
+        [None, Some("empty_shell"), Some("transfer_limit"), None]
+    );
     let heavy = String::from_utf8(captures[2].document.clone().unwrap()).unwrap();
     assert!(
         heavy.contains("These terms were shown before the video loaded."),
@@ -495,16 +504,16 @@ async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_w
     let _rows = owc_store::RowsBuilder::start(data.clone(), peer.store.readers().clone(), |e| {
         panic!("{e}")
     });
-    super::delivery::ready(&peer.node.service, 3).await.unwrap();
+    super::delivery::ready(&peer.node.service, 4).await.unwrap();
     let pages = super::delivery::query(
         &peer.node.service,
         &peer.store,
-        "SELECT p.url LIKE '%/stray-bytes', d.text LIKE '%would expect Uber’s use of your data%' FROM pages p JOIN dom d USING (capture_id) WHERE d.name = 'p'",
+        "SELECT d.text LIKE '%written by a script%', d.text LIKE '%would expect Uber’s use of your data%' FROM pages p JOIN dom d USING (capture_id) WHERE d.name = 'p' ORDER BY p.url",
     )
     .await;
     assert_eq!(
         pages,
-        [[owc_sql::Value::Boolean(true), owc_sql::Value::Boolean(true)]]
+        [[true, false], [false, true]].map(|row| row.map(owc_sql::Value::Boolean))
     );
 
     let fetch: Value = owc_logs::recent(&data, 250, tracing::Level::TRACE)

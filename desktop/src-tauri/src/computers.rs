@@ -7,7 +7,6 @@ use tauri::{AppHandle, Emitter, Listener, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
-    process::Command,
     time::timeout,
 };
 
@@ -37,7 +36,7 @@ fn there(ssh: &str) -> Target {
 }
 
 async fn run(data: &Path, args: &[&str], mut step: impl FnMut(&Value)) -> Result<Value, String> {
-    let mut child = Command::new(bundled_owc()?)
+    let mut child = crate::owc_command(&bundled_owc()?)
         .arg("--data")
         .arg(data)
         .args(args)
