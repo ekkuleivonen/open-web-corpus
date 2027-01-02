@@ -95,7 +95,7 @@ fn held_files(writer: &CrawlStore, sites: SiteHashes) -> std::io::Result<Files> 
     })
 }
 
-async fn check_pieces(conn: &Connection, hash: Hash) -> Result<()> {
+pub(super) async fn check_pieces(conn: &Connection, hash: Hash) -> Result<u64> {
     let (size, _) = get_verified_size(conn, &hash).await?;
     let piece = IROH_BLOCK_SIZE.bytes() as u64;
     let pieces = size.div_ceil(piece);
@@ -124,8 +124,7 @@ async fn check_pieces(conn: &Connection, hash: Hash) -> Result<()> {
     let EndBlobNext::Closing(closing) = end.next() else {
         anyhow::bail!("more than one chunk was sent")
     };
-    closing.next().await?;
-    Ok(())
+    Ok(closing.next().await?.payload_bytes_read)
 }
 
 impl RunningPeer {

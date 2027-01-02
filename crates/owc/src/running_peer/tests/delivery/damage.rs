@@ -1,6 +1,8 @@
 use super::ends::wait_for;
 use super::*;
-use crate::running_peer::{SealedChunk, chunks::Chunks, keep::chunk};
+use crate::running_peer::{
+    SealedChunk, chunks::Chunks, keep::chunk, proofs::check_pieces, protocol::Session,
+};
 use owc_ranking::Offer;
 use std::path::PathBuf;
 
@@ -843,13 +845,22 @@ async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
         store.with_store(|s| s.archive_group(&[page]))?;
         store.with_store(|s| s.seal_site(SITE))?;
         let files = store.with_store(|s| s.sealed_chunks(SITE))?;
-        let long = files.into_iter().max_by_key(|file| file.end).unwrap();
-        assert!(long.end > size / 2 && (size > 16 << 10 || long.end <= 16 << 10));
-        let long = chunk(long);
+        let file = files.into_iter().max_by_key(|file| file.end).unwrap();
+        assert!(file.end > size / 2 && (size > 16 << 10 || file.end <= 16 << 10));
+        let long = chunk(file);
         let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
         let wanted = vec![(SITE.to_owned(), vec![long.hash])];
         let prove = || asking.service.proven(holder.id(), wanted.clone());
         assert_eq!(prove().await?, wanted);
+        let session = Session::Prove(wanted.clone());
+        let address = asking.service.address(holder.id()).await;
+        let (conn, _rx) = asking.service.begin(address, &session).await?;
+        let checked = check_pieces(&conn, long.hash).await?;
+        assert!(
+            checked >= file.end.min(16 << 10),
+            "{checked} of {}",
+            file.end
+        );
         let path = long.path(holder.dir.path());
         let mut bytes = fs::read(&path)?;
         let kept = bytes.len() - end;
