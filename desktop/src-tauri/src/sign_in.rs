@@ -1,19 +1,26 @@
+use std::fs;
+#[cfg(not(unix))]
+use std::path::Path;
+#[cfg(unix)]
 use std::{
-    fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
-use owc_control::remote::{KEY_LOGIN, validate_alias};
+#[cfg(unix)]
+use owc_control::remote::KEY_LOGIN;
+use owc_control::remote::validate_alias;
 use serde::Serialize;
+#[cfg(unix)]
 use tokio::{
     process::Command,
     time::{sleep, timeout},
 };
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
 const ASK: &str = r#"#!/bin/sh
 case "$1" in
   *fingerprint*) name=key ;;
@@ -24,10 +31,14 @@ printf '%s\n' "$1" > "$OWC_ASKED/$name"
 if [ "$name" = key ]; then answer=$OWC_KEY; else answer=$OWC_PASSWORD; fi
 [ -n "$answer" ] && printf '%s\n' "$answer"
 "#;
+#[cfg(unix)]
 const UNREACHABLE: &str =
     "Couldn’t reach that computer. Check the address, that it’s on and that SSH is allowed there.";
+#[cfg(unix)]
 const ATTEMPTS: u32 = 6;
+#[cfg(unix)]
 const PAUSE: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const CHANGED: &str = "This computer’s key isn’t the one you trusted before. If you didn’t reinstall it, someone may be pretending to be it. To trust the new key, remove the old one in Terminal:";
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -39,8 +50,10 @@ pub enum SignIn {
     Passphrase { wrong: bool },
 }
 
+#[cfg(unix)]
 struct Asked(tempfile::TempDir);
 
+#[cfg(unix)]
 impl Asked {
     fn new() -> std::io::Result<Self> {
         let folder = tempfile::Builder::new()
@@ -71,6 +84,7 @@ impl Asked {
     }
 }
 
+#[cfg(unix)]
 fn options(command: &mut Command) -> &mut Command {
     command.args([
         "-oStrictHostKeyChecking=ask",
@@ -83,6 +97,7 @@ fn options(command: &mut Command) -> &mut Command {
     ])
 }
 
+#[cfg(unix)]
 async fn try_ssh(
     ssh: &str,
     asked: &Asked,
@@ -99,6 +114,7 @@ async fn try_ssh(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(unix)]
 async fn sign_in_with(
     ssh: &str,
     home: &Path,
@@ -162,6 +178,7 @@ async fn sign_in_with(
     .into())
 }
 
+#[cfg(unix)]
 async fn own_key(ssh: &str, home: &Path) -> Result<PathBuf, String> {
     let output = Command::new("ssh")
         .args(["-G", "--", ssh])
@@ -204,6 +221,7 @@ async fn own_key(ssh: &str, home: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(unix)]
 async fn use_key(
     ssh: &str,
     home: &Path,
@@ -247,6 +265,7 @@ async fn use_key(
     Err("Signed in, but couldn’t set up an SSH key there. OWC needs one to come back without your password.".into())
 }
 
+#[cfg(unix)]
 fn blocked(errors: &str) -> bool {
     [
         "Connection reset",
@@ -255,6 +274,16 @@ fn blocked(errors: &str) -> bool {
     ]
     .iter()
     .any(|reason| errors.contains(reason))
+}
+
+#[cfg(not(unix))]
+async fn sign_in_with(
+    _ssh: &str,
+    _home: &Path,
+    _key: Option<&str>,
+    _password: Option<&str>,
+) -> Result<SignIn, String> {
+    Err("Signing in to remote computers over SSH isn’t supported on Windows yet.".into())
 }
 
 #[tauri::command]
@@ -357,6 +386,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[ignore = "needs a real computer to sign in to"]
     async fn signing_in_asks_to_trust_then_for_a_password_and_then_neither() {

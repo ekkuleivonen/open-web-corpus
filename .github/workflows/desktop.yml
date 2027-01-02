@@ -51,3 +51,141 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/owc-chrome-headless-shell
           fi
       - run: make desktop-lint
+
+  windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-desktop-${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml') }}
+          workspaces: |
+            .
+            desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and test desktop frontend
+        shell: pwsh
+        run: |
+          cd desktop
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+      - name: Build sidecar and lint desktop Rust
+        shell: pwsh
+        run: |
+          cargo build -p owc --bin owc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path desktop\src-tauri\binaries | Out-Null
+          Copy-Item target\debug\owc.exe desktop\src-tauri\binaries\owc-x86_64-pc-windows-msvc.exe -Force
+          cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Test desktop Rust on Windows
+        shell: pwsh
+        run: |
+          $env:OWC_DIRECT_ONLY = "1"
+          $env:OWC_NO_BROWSER = "1"
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Build and verify Windows NSIS installer
+        shell: pwsh
+        run: |
+          cd desktop
+          npm run tauri build -- --debug --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installers = @(Get-ChildItem src-tauri\target\debug\bundle\nsis\*-setup.exe)
+          if ($installers.Count -ne 1) {
+            Write-Error "Expected one NSIS installer, found $($installers.Count)"
+            exit 1
+          }
+          $installer = $installers[0].FullName
+          Write-Host "Built NSIS installer: $installer"
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $origPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $sentinel = '%OWC_TEST_KEEP%\bin'
+          $seeded = if ($origPath) { "$origPath;$sentinel" } else { $sentinel }
+          $envKey.SetValue('Path', $seeded, 'ExpandString')
+          $envKey.Close()
+          $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "Silent NSIS install failed with exit code $($proc.ExitCode)"
+            exit 1
+          }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Open Web Corpus'
+          if (-not (Test-Path (Join-Path $installDir 'owc-desktop.exe'))) {
+            Write-Error "Missing owc-desktop.exe in $installDir"
+            exit 1
+          }
+          $installedOwc = Join-Path $installDir 'owc.exe'
+          if (-not (Test-Path $installedOwc)) {
+            Write-Error "Missing owc.exe in $installDir"
+            exit 1
+          }
+          $versionOut = (& $installedOwc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $versionOut.StartsWith('owc ')) {
+            Write-Error "Unexpected owc --version output: $versionOut"
+            exit 1
+          }
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $afterInstallPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $kind = $envKey.GetValueKind('Path')
+          $envKey.Close()
+          $entries = @($afterInstallPath -split ';' | Where-Object { $_ -ne '' })
+          if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') })) {
+            Write-Error "User PATH missing install dir '$installDir': $afterInstallPath"
+            exit 1
+          }
+          if (-not ($entries -contains $sentinel)) {
+            Write-Error "User PATH lost or expanded sentinel '$sentinel': $afterInstallPath"
+            exit 1
+          }
+          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            Write-Error "Expected ExpandString for user PATH, got $kind"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runKey.SetValue('OpenWebCorpus', "`"$installedOwc`" peer start --background")
+          $runKey.Close()
+          $uninstaller = Join-Path $installDir 'uninstall.exe'
+          Start-Process -FilePath $uninstaller -ArgumentList '/S'
+          $deadline = (Get-Date).AddSeconds(60)
+          $removed = $false
+          while ((Get-Date) -lt $deadline) {
+            $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+            $curPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $envKey.Close()
+            $curEntries = @($curPath -split ';' | Where-Object { $_ -ne '' })
+            $hasDir = $curEntries | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }
+            if (-not (Test-Path (Join-Path $installDir 'owc-desktop.exe')) -and -not $hasDir) {
+              $removed = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $removed) {
+            Write-Error "Silent NSIS uninstall did not clean up $installDir and user PATH in time"
+            exit 1
+          }
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $afterUninstallPath = $envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          $envKey.Close()
+          if (-not (@($afterUninstallPath -split ';') -contains $sentinel)) {
+            Write-Error "Uninstall lost sentinel '$sentinel': $afterUninstallPath"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runLeftover = $runKey.GetValue('OpenWebCorpus', $null)
+          $runKey.Close()
+          if ($null -ne $runLeftover) {
+            Write-Error "Uninstall left HKCU Run entry behind: $runLeftover"
+            exit 1
+          }
+          $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $envKey.SetValue('Path', $origPath, 'ExpandString')
+          $envKey.Close()

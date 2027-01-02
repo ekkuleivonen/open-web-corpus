@@ -171,7 +171,7 @@ async fn inspect_at(command: Command, ssh: &str, data: Option<&str>) -> Result<R
     Ok(installed.review())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn apply(command: Command, confirmed: &Installation) -> Result<(), String> {
     apply_with_notice(command, confirmed).await.map(|_| ())
 }
@@ -283,7 +283,7 @@ fn target(installation: &Installation, member: &Member) -> Result<(), String> {
 
 const INTERRUPTED: &str = "SSH interrupted. Check the peer state before making another change.";
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 async fn lifecycle(
     command: Command,
     installation: &Installation,
@@ -404,5 +404,5 @@ pub async fn change_member(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -41,7 +41,7 @@ fn status(peer: &str) -> Response {
 
 impl Fixture {
     async fn confirmed() -> Self {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let data = dir.path().join("data");
         let path = dir.path().join("book");
         let state = Connections::load(path.clone(), data.clone()).unwrap();
@@ -407,7 +407,7 @@ async fn restart_requires_a_stop_reply_from_the_saved_peer() {
 
 #[tokio::test]
 async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = crate::test_tempdir();
     let data = dir.path();
     let owc = crate::bundled_owc().unwrap();
     let state = Connections::load(data.join("book"), data.into()).unwrap();
@@ -537,7 +537,7 @@ async fn answer_as_older(listener: ControlListener, peer: crate::reads::Peer) {
 
 #[tokio::test]
 async fn first_launch_updates_an_older_peer_and_deleting_it_leaves_nothing_saved() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = crate::test_tempdir();
     let data = dir.path();
     let owc = crate::bundled_owc().unwrap();
     let state = Connections::load(data.join("book"), data.into()).unwrap();

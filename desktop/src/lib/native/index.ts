@@ -5,6 +5,8 @@ import { useEffect, useEffectEvent } from "react";
 import { connectionGeneration } from "@/lib/control";
 
 export const isMac = navigator.userAgent.includes("Mac");
+export const isWindows = navigator.userAgent.includes("Windows");
+export const hasTray = isMac || isWindows;
 
 export function shortcut(key: string) {
   if (key === "↩") return isMac ? "⌘↩" : "Ctrl+Enter";

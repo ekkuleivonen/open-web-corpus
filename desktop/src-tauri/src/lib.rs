@@ -2,7 +2,7 @@ mod agent;
 mod computers;
 mod connection;
 mod crawls;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod menu_bar;
 mod owc_command;
 mod reads;
@@ -337,9 +337,21 @@ fn bundled_owc() -> Result<PathBuf, String> {
     Ok(tests::bundled_owc_of_this_build())
 }
 
+#[cfg(windows)]
+pub(crate) fn owc_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+#[cfg(not(windows))]
+pub(crate) fn owc_command(program: &Path) -> Command {
+    Command::new(program)
+}
+
 async fn install_browser(data: PathBuf) {
     let installed = match bundled_owc() {
-        Ok(owc) => Command::new(owc)
+        Ok(owc) => owc_command(&owc)
             .kill_on_drop(true)
             .arg("--data")
             .arg(&data)
@@ -413,7 +425,7 @@ async fn run_owc_with_notice(
     data: &Path,
     args: &[&str],
 ) -> Result<(String, Option<String>), String> {
-    let output = Command::new(owc)
+    let output = owc_command(owc)
         .kill_on_drop(true)
         .arg("--data")
         .arg(data)
@@ -593,6 +605,11 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &item(app, (CLOSE_WINDOW, "Close Window", "CmdOrCtrl+Shift+W"))?,
         ],
     )?;
+    #[cfg(target_os = "windows")]
+    {
+        file.append(&separator()?)?;
+        file.append(&PredefinedMenuItem::quit(app, None)?)?;
+    }
     let edit = Submenu::with_items(
         app,
         "Edit",
@@ -661,7 +678,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn close_main_window<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
     if let tauri::RunEvent::WindowEvent {
         label,
@@ -690,14 +707,14 @@ pub fn run() {
             app.manage(update::AppUpdateState::new(data.clone()));
             std::thread::spawn(owc_ai::warm_shell_path);
             tauri::async_runtime::spawn(install_browser(data));
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             menu_bar::setup(app.handle())?;
             Ok(())
         })
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             match id {
                 "owc-open" => {
                     if let Err(error) = menu_bar::open(app) {
@@ -710,9 +727,9 @@ pub fn run() {
             }
             if id == CLOSE_WINDOW {
                 if let Some(window) = app.get_webview_window("main") {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     let _ = window.hide();
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                     let _ = window.close();
                 }
                 return;
@@ -729,7 +746,7 @@ pub fn run() {
         .manage(RunningQueries::default())
         .manage(agent::AgentSessions::default())
         .invoke_handler(tauri::generate_handler![
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             menu_bar::update_menu_bar,
             agent::agent_harnesses,
             agent::agent_start_session,
@@ -794,20 +811,31 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("the desktop app failed to start")
         .run(|app, event| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            close_main_window(app, &event);
             #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. })
+                && let Err(error) = menu_bar::open(app)
             {
-                close_main_window(app, &event);
-                if matches!(event, tauri::RunEvent::Reopen { .. })
-                    && let Err(error) = menu_bar::open(app)
-                {
-                    eprintln!("Could not reopen window: {error}");
-                }
+                eprintln!("Could not reopen window: {error}");
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<agent::AgentSessions>().shutdown();
                 app.state::<Connections>().shutdown();
             }
         });
+}
+
+#[cfg(test)]
+pub(crate) fn test_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::tempdir().unwrap()
+    }
 }
 
 #[cfg(test)]
@@ -827,7 +855,7 @@ mod tests {
     #[test]
     fn start_runs_the_peer_the_app_looks_at_and_passes_on_what_owc_says() {
         let owc = bundled_owc_of_this_build();
-        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let folder = test_tempdir();
         let data = folder.path();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

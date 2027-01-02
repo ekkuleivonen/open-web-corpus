@@ -10,7 +10,6 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
     sync::oneshot,
     time::timeout,
 };
@@ -115,7 +114,7 @@ impl Connections {
         confirmation: Option<Confirmation>,
     ) -> Result<(String, Option<String>), String> {
         self.check_setup_generation(generation)?;
-        let mut command = Command::new(bundled_owc()?);
+        let mut command = crate::owc_command(&bundled_owc()?);
         command.arg("--data").arg(data_dir);
         let bytes = match input.source {
             Source::Create(name) => {
@@ -314,7 +313,7 @@ impl Connections {
             }
             Some(_) => return Err("An existing peer on this computer did not answer.".into()),
             None => {
-                let mut command = Command::new(bundled_owc()?);
+                let mut command = crate::owc_command(&bundled_owc()?);
                 command
                     .arg("--data")
                     .arg(&self.local_data)
@@ -458,7 +457,7 @@ mod tests {
 
     impl Computer {
         fn new() -> Self {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = crate::test_tempdir();
             let state = Connections::load(dir.path().join("book"), dir.path().into()).unwrap();
             Self(dir, state)
         }
@@ -633,7 +632,7 @@ mod tests {
         assert_ne!(first.peer_id, second.peer_id);
         let alice = Computer::new();
         let cli = || {
-            let mut command = Command::new(bundled_owc().unwrap());
+            let mut command = crate::owc_command(&bundled_owc().unwrap());
             command.arg("--data").arg(alice.0.path());
             command
         };
@@ -800,7 +799,7 @@ mod tests {
 
     #[test]
     fn loading_drops_legacy_managed_local_peers_while_keeping_local_and_ssh() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::test_tempdir();
         let path = dir.path().join("computers.json");
         let legacy = serde_json::json!({
             "saved": [
