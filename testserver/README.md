@@ -101,6 +101,7 @@ A limit on pages is not part of this list. Which pages a capped crawl captures d
 | `/data.json` | `application/json` |
 | `/data.csv` | `text/csv; charset=utf-8` |
 | `/data.tsv` | `text/tab-separated-values; charset=utf-8` |
+| `/drawing.svg` | `image/svg+xml` |
 | `/notes.txt`, `/robots.txt` | `text/plain; charset=utf-8` |
 | `/paper.pdf` | `application/pdf`. A format we do not keep |
 | `/mislabelled/binary-as-html` | A PNG image, sent as `text/html` |
@@ -180,6 +181,10 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 | `/gzip-empty` | A redirect labelled gzip, with no body at all |
 | `/wrong-length/more` | A `Content-Length` 500 bytes longer than the body |
 | `/wrong-length/less` | A `Content-Length` 500 bytes shorter than the body |
+| `/unfinished/image` | The headers of a PNG image, then nothing for a minute |
+| `/unfinished/mislabelled` and `/unfinished/gzip` | The start of a PNG image sent as `text/html`, plain or compressed, then nothing for a minute |
+| `/redirect-as-image` | A redirect to `/terms`, sent as `image/png` |
+| `/rendered-control-byte` | A script writes a sentence and puts a control byte in the title |
 | `/stray-bytes` | A page of HTML with two zero bytes about 2,000 bytes in |
 | `/stepping-stone` | A script writes a short page saying "If you are not redirected", with a link |
 | `/heavy` | A script writes a sentence, then fetches up to 60 parts of 1 MiB from `/heavy/video` |

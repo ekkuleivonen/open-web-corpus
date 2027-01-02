@@ -7,7 +7,6 @@ pub mod html;
 pub mod lookup;
 pub mod rate;
 pub mod site;
-pub mod text;
 
 pub use address::{AddressCheck, PublicOnly};
 pub use capture::{Capture, Flag, RenderHint, RenderObservation, Transfer};
