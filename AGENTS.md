@@ -45,7 +45,7 @@ After a merge, update `main` and remove the merged local branch and any worktree
 ## Reviewing
 
 - A finding blocks only if this change causes it or makes it worse, and it affects ordinary use or can lose the last copy of a page. Say how it happens and how likely it is.
-- Nobody uses OWC yet. Hostile peers are not a concern, and a question may miss about 1 in 100 captures.
+- Nobody uses OWC yet. We are preparing for open networks, so hostile peers matter where an issue under [#620](https://github.com/ekkuleivonen/open-web-corpus/issues/620) says so. A question may miss about 1 in 100 captures.
 - Group findings by cause. End with one verdict: merge, fix or change the approach.
 - Suggest at most one simplification that doesn’t block. Prefer deleting something. Leave out wording and style unless they mislead someone.
 - A second review checks only the fixes and what they broke.

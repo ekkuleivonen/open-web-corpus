@@ -1124,3 +1124,49 @@ async fn follow_sealing_matching_local_open_chunk_does_not_overwrite_or_break_st
     assert_eq!(source.with_store(|s| s.verify())?, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_end_of_a_chunk_is_not_sent_while_its_proof_is_asked_for() -> Result<()> {
+    for live in [false, true] {
+        let net = Network::new(None).unwrap();
+        let lookup = MemoryLookup::new();
+        let a = Peer::new(&net, &lookup).await;
+        let b = Peer::new(&net, &lookup).await;
+        let (source, last) = (a.attach()?, b.attach()?);
+        for peer in [&a, &b] {
+            peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+        }
+        let check = async {
+            let first = append(&source, 1)?;
+            if live {
+                offer_open(&a, &b).await?;
+                wait_for(&last, |s| s.open_chunk(SITE) == Some(first)).await?;
+            } else {
+                copy_open(&source, &last)?;
+            }
+            append(&source, 2)?;
+            source.with_store(|s| s.seal())?;
+            let sealed = source.with_store(|s| s.sealed_chunks(SITE))?;
+            let hash = keep::chunk(sealed[0]).hash;
+            let proving = a.service.in_use.prove(hash).await;
+            let copy = async {
+                if live {
+                    offer_open(&a, &b).await?;
+                } else {
+                    b.service.follow(SITE, a.id(), false).await?;
+                }
+                wait_for(&last, |s| s.sealed_chunks(SITE).unwrap() == sealed).await
+            };
+            let mut copy = std::pin::pin!(copy);
+            let early = timeout(Duration::from_secs(1), &mut copy).await;
+            assert!(early.is_err());
+            drop(proving);
+            copy.await
+        };
+        tokio::select! {
+            _ = a.service.keep.dial_feeds(&a.service) => unreachable!(),
+            result = check => result?,
+        }
+    }
+    Ok(())
+}
