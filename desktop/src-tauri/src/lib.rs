@@ -697,7 +697,14 @@ fn close_main_window<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Err(error) = menu_bar::open(app) {
+            eprintln!("Could not open window: {error}");
+        }
+    }));
+    builder
         .setup(|app| {
             let data = resolve_data_dir(None)?;
             app.manage(Connections::load(

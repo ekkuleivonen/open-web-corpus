@@ -434,6 +434,9 @@ pub async fn apply_app_update(
         }
     }
 
+    #[cfg(target_os = "windows")]
+    release_single_instance(&app).await;
+
     let spawn_result = match &install_target {
         DesktopInstall::MacApp { app_dir, .. } => std::process::Command::new("open")
             .arg("-n")
@@ -464,4 +467,38 @@ pub async fn apply_app_update(
     drop(staged_guard);
     app.exit(0);
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+async fn release_single_instance(app: &AppHandle) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let main_app = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            tauri_plugin_single_instance::destroy(&main_app);
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.await;
+    } else {
+        tauri_plugin_single_instance::destroy(app);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    #[test]
+    fn single_instance_destroy_allows_relaunch() {
+        let first = tauri::test::mock_builder()
+            .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        tauri_plugin_single_instance::destroy(&first);
+        let second = tauri::test::mock_builder()
+            .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        tauri_plugin_single_instance::destroy(&second);
+    }
 }

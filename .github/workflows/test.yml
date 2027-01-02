@@ -32,7 +32,7 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-check-${{ hashFiles('Cargo.toml') }}
+          key: windows-check-${{ hashFiles('Cargo.toml', '.cargo/config.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:

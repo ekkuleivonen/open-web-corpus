@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", ".cargo/config.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", ".cargo/config.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/pattern/**", "crates/update/**", "crates/owc/src/running_peer/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -65,7 +65,7 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-desktop-${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml') }}
+          key: windows-desktop-${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml', '.cargo/config.toml', 'desktop/src-tauri/.cargo/config.toml') }}
           workspaces: |
             .
             desktop/src-tauri
@@ -118,14 +118,36 @@ jobs:
             exit 1
           }
           $installDir = Join-Path $env:LOCALAPPDATA 'Open Web Corpus'
-          if (-not (Test-Path (Join-Path $installDir 'owc-desktop.exe'))) {
+          $installedOwc = Join-Path $installDir 'owc.exe'
+          $installedDesktop = Join-Path $installDir 'owc-desktop.exe'
+          if (-not (Test-Path $installedDesktop)) {
             Write-Error "Missing owc-desktop.exe in $installDir"
             exit 1
           }
-          $installedOwc = Join-Path $installDir 'owc.exe'
           if (-not (Test-Path $installedOwc)) {
             Write-Error "Missing owc.exe in $installDir"
             exit 1
+          }
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) {
+            Write-Error "Could not find Visual Studio VC tools via vswhere"
+            exit 1
+          }
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) {
+            Write-Error "Could not find dumpbin.exe under $vsPath"
+            exit 1
+          }
+          foreach ($exe in @($installedOwc, $installedDesktop)) {
+            $deps = (& $dumpbin /dependents $exe | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $deps -notmatch 'KERNEL32\.dll') {
+              Write-Error "dumpbin failed for ${exe}:`n$deps"
+              exit 1
+            }
+            if ($deps -match 'VCRUNTIME140|MSVCP140') {
+              Write-Error "$exe links the dynamic MSVC runtime:`n$deps"
+              exit 1
+            }
           }
           $versionOut = (& $installedOwc --version).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $versionOut.StartsWith('owc ')) {
@@ -149,9 +171,46 @@ jobs:
             Write-Error "Expected ExpandString for user PATH, got $kind"
             exit 1
           }
-          $runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
-          $runKey.SetValue('OpenWebCorpus', "`"$installedOwc`" peer start --background")
-          $runKey.Close()
+          $env:OWC_DIRECT_ONLY = '1'
+          $env:OWC_NO_BROWSER = '1'
+          $defaultData = Join-Path $env:LOCALAPPDATA 'owc'
+          if (Test-Path $defaultData) {
+            Remove-Item -Recurse -Force $defaultData
+          }
+          & $installedOwc network create --solo --yes
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Creating solo peer failed"
+            exit 1
+          }
+          & $installedOwc status
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Solo peer is not running before reinstall"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runBefore = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
+          if ($null -eq $runBefore) {
+            Write-Error "Expected HKCU Run entry before reinstall"
+            exit 1
+          }
+          $reinstallProc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($reinstallProc.ExitCode -ne 0) {
+            Write-Error "Silent NSIS reinstall while peer running failed with exit code $($reinstallProc.ExitCode)"
+            exit 1
+          }
+          & $installedOwc status
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Reinstall did not restart the running peer"
+            exit 1
+          }
+          $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runAfterReinstall = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
+          if ($null -eq $runAfterReinstall) {
+            Write-Error "Reinstall lost HKCU Run entry"
+            exit 1
+          }
           $uninstaller = Join-Path $installDir 'uninstall.exe'
           Start-Process -FilePath $uninstaller -ArgumentList '/S'
           $deadline = (Get-Date).AddSeconds(60)
@@ -162,7 +221,7 @@ jobs:
             $envKey.Close()
             $curEntries = @($curPath -split ';' | Where-Object { $_ -ne '' })
             $hasDir = $curEntries | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }
-            if (-not (Test-Path (Join-Path $installDir 'owc-desktop.exe')) -and -not $hasDir) {
+            if (-not (Test-Path $installedDesktop) -and -not (Test-Path $installedOwc) -and -not $hasDir) {
               $removed = $true
               break
             }
@@ -180,12 +239,17 @@ jobs:
             exit 1
           }
           $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
-          $runLeftover = $runKey.GetValue('OpenWebCorpus', $null)
-          $runKey.Close()
+          $runLeftover = if ($runKey) { $runKey.GetValue('OpenWebCorpus', $null) } else { $null }
+          if ($runKey) { $runKey.Close() }
           if ($null -ne $runLeftover) {
             Write-Error "Uninstall left HKCU Run entry behind: $runLeftover"
             exit 1
           }
+          if (-not (Test-Path (Join-Path $defaultData 'peer'))) {
+            Write-Error "Uninstall deleted user peer data in $defaultData"
+            exit 1
+          }
+          Remove-Item -Recurse -Force $defaultData
           $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
           $envKey.SetValue('Path', $origPath, 'ExpandString')
           $envKey.Close()

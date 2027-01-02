@@ -233,6 +233,27 @@ jobs:
             Write-Error "The desktop archive does not carry owc-desktop.exe"
             exit 1
           }
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) {
+            Write-Error "Could not find Visual Studio VC tools via vswhere"
+            exit 1
+          }
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) {
+            Write-Error "Could not find dumpbin.exe under $vsPath"
+            exit 1
+          }
+          foreach ($exe in @("desktop-contents\owc.exe", "desktop-contents\owc-desktop.exe")) {
+            $deps = (& $dumpbin /dependents $exe | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $deps -notmatch 'KERNEL32\.dll') {
+              Write-Error "dumpbin failed for ${exe}:`n$deps"
+              exit 1
+            }
+            if ($deps -match 'VCRUNTIME140|MSVCP140') {
+              Write-Error "$exe links the dynamic MSVC runtime:`n$deps"
+              exit 1
+            }
+          }
       - if: runner.os == 'Linux'
         run: |
           for program in desktop-contents/owc desktop-contents/owc-desktop; do
