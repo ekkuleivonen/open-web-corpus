@@ -459,7 +459,11 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     assert_eq!(rows[2][1], owc_control::Value::Integer(binary_ts));
     assert_eq!(rows[3][1], owc_control::Value::Integer(rendered_ts));
 
-    let view_rows = query_sql(&solo_peer, "SELECT url, text FROM views.solo_titles").await;
+    let view_rows = query_sql(
+        &solo_peer,
+        "SELECT url, text FROM views.solo_titles ORDER BY url",
+    )
+    .await;
     assert_eq!(view_rows.len(), 2, "{view_rows:?}");
     assert!(
         matches!(view_rows[0][1], owc_control::Value::Text(ref t) if t.contains("Hello solo")),
