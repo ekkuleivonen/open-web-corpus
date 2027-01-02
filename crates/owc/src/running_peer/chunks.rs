@@ -404,13 +404,13 @@ impl RunningPeer {
         let files = self
             .archive_writer()?
             .with_store(|s| s.sealed_chunks(&site))?;
-        let mut files = files.into_iter().map(keep::chunk);
-        let chunk = files
-            .find(|chunk| chunk.hash == hash)
+        let file = files
+            .into_iter()
+            .find(|file| file.hash == *hash.as_bytes())
             .context("no such chunk")?;
-        let (_, size) = self.local(chunk).await?;
+        let (_, size) = self.local(keep::chunk(file)).await?;
         tx.write_all(&size.to_le_bytes()).await?;
-        self.provide(&conn, chunk).await?;
+        self.provide(&conn, file).await?;
         tx.finish()?;
         Ok(())
     }

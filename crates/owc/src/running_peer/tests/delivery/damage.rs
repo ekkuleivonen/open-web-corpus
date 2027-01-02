@@ -799,9 +799,10 @@ async fn a_peer_is_not_deleted_while_its_pages_are_only_claimed_elsewhere() -> R
 async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Result<()> {
     let copies = Copies::new(1).await?;
     let [asking, other] = [0, 6].map(|at| &copies.peers[at]);
-    let chunk = copies.files[0];
+    let file = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let chunk = chunk(file);
     let fetched = tempfile::NamedTempFile::new()?;
-    let proving = asking.service.in_use.prove(chunk.hash).await;
+    let proving = asking.service.in_use.prove(file.id).await;
     let mut fetch = std::pin::pin!(
         other
             .service
@@ -818,7 +819,7 @@ async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Resul
     assert_eq!(fs::read(fetched.path())?, copies.good[0]);
     assert_eq!(relayed.await?, wanted);
 
-    let sending = asking.service.in_use.send(chunk.hash).await;
+    let sending = asking.service.in_use.send(file.id).await;
     let mut proof = std::pin::pin!(asking.service.proven(copies.peers[1].id(), wanted.clone()));
     let early = timeout(Duration::from_millis(500), &mut proof).await;
     assert!(early.is_err());
@@ -828,35 +829,36 @@ async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Resul
 }
 
 #[tokio::test]
-async fn a_proof_checks_more_than_the_last_piece() -> Result<()> {
-    let copies = Copies::new(1).await?;
-    let body: String = (0..1 << 20)
-        .map(|_| char::from(rand::random_range(b'a'..=b'z')))
-        .collect();
-    let store = &copies.stores[0];
-    let url = "https://example.com/long";
-    let mut record = CaptureRecord::new(url, 9, "terms");
-    record.http_status = Some(200);
-    record.format = Some("html".into());
-    let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
-    store.with_store(|s| s.archive_group(&[page]))?;
-    store.with_store(|s| s.seal_site(SITE))?;
-    let files = store.with_store(|s| s.sealed_chunks(SITE))?;
-    let long = files.into_iter().max_by_key(|file| file.end).unwrap();
-    assert!(long.end > 512 << 10);
-    let long = chunk(long);
-    let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
-    let wanted = vec![(SITE.to_owned(), vec![long.hash])];
-    let prove = || asking.service.proven(holder.id(), wanted.clone());
-    assert_eq!(prove().await?, wanted);
-    let path = long.path(holder.dir.path());
-    let mut bytes = fs::read(&path)?;
-    let last = bytes.len() - (32 << 10);
-    bytes[..last].fill(0);
-    fs::write(&path, bytes)?;
-    holder
-        .service
-        .note_read(long, crate::running_peer::disk::Stamp::read(&path)?);
-    assert_eq!(prove().await?, [(SITE.to_owned(), vec![])]);
+async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
+    for (size, end) in [(8 << 10, 1 << 10), (1 << 20, 32 << 10)] {
+        let copies = Copies::new(1).await?;
+        let body: String = (0..size)
+            .map(|_| char::from(rand::random_range(b'a'..=b'z')))
+            .collect();
+        let store = &copies.stores[0];
+        let mut record = CaptureRecord::new("https://example.com/long", 9, "terms");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
+        store.with_store(|s| s.archive_group(&[page]))?;
+        store.with_store(|s| s.seal_site(SITE))?;
+        let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+        let long = files.into_iter().max_by_key(|file| file.end).unwrap();
+        assert!(long.end > size / 2 && (size > 16 << 10 || long.end <= 16 << 10));
+        let long = chunk(long);
+        let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
+        let wanted = vec![(SITE.to_owned(), vec![long.hash])];
+        let prove = || asking.service.proven(holder.id(), wanted.clone());
+        assert_eq!(prove().await?, wanted);
+        let path = long.path(holder.dir.path());
+        let mut bytes = fs::read(&path)?;
+        let kept = bytes.len() - end;
+        bytes[..kept].fill(0);
+        fs::write(&path, bytes)?;
+        holder
+            .service
+            .note_read(long, crate::running_peer::disk::Stamp::read(&path)?);
+        assert_eq!(prove().await?, [(SITE.to_owned(), vec![])]);
+    }
     Ok(())
 }

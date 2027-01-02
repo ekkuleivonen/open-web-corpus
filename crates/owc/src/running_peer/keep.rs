@@ -2101,7 +2101,7 @@ impl RunningPeer {
             tx.write_all(&header).await?;
             if let (Some(input), Some(open)) = (suffix, resume) {
                 use tokio::io::AsyncReadExt;
-                let _sending = self.in_use.send(chunk(file).hash).await;
+                let _sending = self.in_use.send(file.id).await;
                 let length = file.end - open.end;
                 ensure!(
                     timeout(
@@ -2115,12 +2115,12 @@ impl RunningPeer {
                         == length
                 );
             } else if !ahead {
-                timeout(TRANSFER, self.provide(&conn, chunk(file))).await??;
+                timeout(TRANSFER, self.provide(&conn, file)).await??;
             }
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             if ahead && ack == [0; 48] {
-                timeout(TRANSFER, self.provide(&conn, chunk(file))).await??;
+                timeout(TRANSFER, self.provide(&conn, file)).await??;
                 timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             }
             ensure!(ack == header[1..]);

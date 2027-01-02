@@ -568,11 +568,7 @@ impl RunningPeer {
         {
             input = check_prefix(input, file, saved).await?;
         }
-        let sending = if sealed {
-            Some(self.in_use.send(chunk(file).hash).await)
-        } else {
-            None
-        };
+        let sending = self.in_use.send(file.id).await;
         let start = prefix.map_or(0, |f| f.end);
         ensure!(start <= file.end);
         input.seek(io::SeekFrom::Start(start)).await?;
@@ -585,6 +581,7 @@ impl RunningPeer {
             offset += bytes.len() as u64;
             let reply = exchange(turns, frame, bytes).await?;
             if matches!(reply, Reply::Seal) && !sealed {
+                drop(sending);
                 self.seal_for_holder(site, id, Some(file.id)).await?;
                 return Ok(false);
             }

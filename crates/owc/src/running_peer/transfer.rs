@@ -16,10 +16,11 @@ use iroh_blobs::{
         fs::{FsStore, options::Options},
     },
 };
+use owc_store::ArchiveChunk;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use super::{RunningPeer, SealedChunk};
+use super::{RunningPeer, keep::chunk};
 
 pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
     let root = dir.join("blob-cache");
@@ -33,12 +34,12 @@ pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
 }
 
 impl RunningPeer {
-    pub(super) async fn provide(&self, connection: &Connection, chunk: SealedChunk) -> Result<()> {
+    pub(super) async fn provide(&self, connection: &Connection, file: ArchiveChunk) -> Result<()> {
         self.settings.read()?;
         let streams = connection.accept_bi().await?;
         let whole = |request: &GetRequest| {
-            ensure!(*request == GetRequest::blob(chunk.hash));
-            Ok(chunk)
+            ensure!(*request == GetRequest::blob(Hash::from_bytes(file.hash)));
+            Ok(file)
         };
         let (size, elapsed) = self.send_blob(connection, streams, whole).await?;
         if elapsed >= Duration::from_secs(1) {
@@ -60,7 +61,7 @@ impl RunningPeer {
         &self,
         connection: &Connection,
         (mut writer, reader): (SendStream, RecvStream),
-        find: impl FnOnce(&GetRequest) -> Result<SealedChunk>,
+        find: impl FnOnce(&GetRequest) -> Result<ArchiveChunk>,
     ) -> Result<(u64, Duration)> {
         let mut pair = StreamPair::new(
             connection.stable_id() as u64,
@@ -72,9 +73,9 @@ impl RunningPeer {
             bail!("expected a blob request")
         };
         let hash = request.hash;
-        let chunk = find(&request)?;
-        let _sending = self.in_use.send(hash).await;
-        let (path, size) = self.local(chunk).await?;
+        let file = find(&request)?;
+        let _sending = self.in_use.send(file.id).await;
+        let (path, size) = self.local(chunk(file)).await?;
         self.settings.read()?;
         let cache = self
             .cache

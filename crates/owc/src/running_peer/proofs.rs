@@ -1,4 +1,4 @@
-use super::{RunningPeer, SealedChunk, Session, keep, protocol::blocking};
+use super::{RunningPeer, Session, protocol::blocking};
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream};
 use iroh::{EndpointId, endpoint::Connection};
@@ -11,6 +11,8 @@ use iroh_blobs::{
     protocol::{ChunkRanges, ChunkRangesExt, ChunkRangesSeq, GetRequest},
     store::IROH_BLOCK_SIZE,
 };
+use owc_crawl::CrawlStore;
+use owc_store::ArchiveChunk;
 use rand::RngExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +26,7 @@ const AT_ONCE: usize = 4;
 const PROOF: Duration = Duration::from_secs(30);
 
 pub(super) type SiteHashes = Vec<(String, Vec<Hash>)>;
+type Files = BTreeMap<Hash, ArchiveChunk>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
@@ -33,64 +36,75 @@ enum Use {
 
 #[derive(Default)]
 pub(super) struct InUse {
-    chunks: Mutex<BTreeMap<Hash, (Use, usize)>>,
+    chunks: Mutex<BTreeMap<u64, (Use, usize)>>,
     freed: Notify,
 }
 
 pub(super) struct Held<'a> {
     uses: &'a InUse,
-    hash: Hash,
+    id: u64,
 }
 
 impl InUse {
-    async fn hold(&self, hash: Hash, wanted: Use) -> Held<'_> {
+    async fn hold(&self, id: u64, wanted: Use) -> Held<'_> {
         loop {
             let mut freed = std::pin::pin!(self.freed.notified());
             freed.as_mut().enable();
             {
                 let mut chunks = self.chunks.lock().unwrap();
-                let (now, count) = chunks.entry(hash).or_insert((wanted, 0));
+                let (now, count) = chunks.entry(id).or_insert((wanted, 0));
                 if *now == wanted {
                     *count += 1;
-                    return Held { uses: self, hash };
+                    return Held { uses: self, id };
                 }
             }
             freed.await;
         }
     }
 
-    pub(super) async fn send(&self, hash: Hash) -> Held<'_> {
-        self.hold(hash, Use::Sending).await
+    pub(super) async fn send(&self, id: u64) -> Held<'_> {
+        self.hold(id, Use::Sending).await
     }
 
-    pub(super) async fn prove(&self, hash: Hash) -> Held<'_> {
-        self.hold(hash, Use::Proving).await
+    pub(super) async fn prove(&self, id: u64) -> Held<'_> {
+        self.hold(id, Use::Proving).await
     }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         let mut chunks = self.uses.chunks.lock().unwrap();
-        let (_, count) = chunks.get_mut(&self.hash).unwrap();
+        let (_, count) = chunks.get_mut(&self.id).unwrap();
         *count -= 1;
         if *count == 0 {
-            chunks.remove(&self.hash);
+            chunks.remove(&self.id);
             self.uses.freed.notify_waiters();
         }
     }
+}
+
+fn held_files(writer: &CrawlStore, sites: SiteHashes) -> std::io::Result<Files> {
+    writer.with_store(|store| {
+        let mut held = Files::new();
+        for (site, hashes) in sites {
+            let files = store.sealed_chunks(&site)?.into_iter();
+            let files = files.map(|file| (Hash::from_bytes(file.hash), file));
+            held.extend(files.filter(|(hash, _)| hashes.contains(hash)));
+        }
+        Ok(held)
+    })
 }
 
 async fn check_pieces(conn: &Connection, hash: Hash) -> Result<()> {
     let (size, _) = get_verified_size(conn, &hash).await?;
     let piece = IROH_BLOCK_SIZE.bytes() as u64;
     let pieces = size.div_ceil(piece);
-    if pieces <= 1 {
-        return Ok(());
-    }
-    let ranges = (0..PIECES).fold(ChunkRanges::empty(), |ranges, _| {
-        let start = rand::rng().random_range(0..pieces) * piece;
-        ranges | ChunkRanges::bytes(start..start + piece)
-    });
+    ensure!(pieces > 0, "an empty chunk");
+    let chosen = (0..PIECES).map(|_| rand::rng().random_range(0..pieces));
+    let ranges = chosen
+        .chain([pieces - 1])
+        .map(|at| ChunkRanges::bytes(at * piece..(at + 1) * piece))
+        .fold(ChunkRanges::empty(), |all, one| all | one);
     let request = GetRequest::new(hash, ChunkRangesSeq::from_ranges([ranges]));
     let started = fsm::start(conn.clone(), request, Default::default());
     let ConnectedNext::StartRoot(root) = started.next().await?.next().await? else {
@@ -127,16 +141,26 @@ impl RunningPeer {
         if hashes.is_empty() {
             return Ok(confirmed);
         }
+        let (writer, sites) = (self.archive_writer()?, confirmed.clone());
+        let ids = blocking(move || {
+            let files = held_files(&writer, sites)?;
+            Ok::<_, std::io::Error>(files.into_iter().map(|(hash, file)| (hash, file.id)))
+        });
+        let ids: BTreeMap<_, _> = ids.await??.collect();
         let request = Session::Prove(confirmed);
         let (conn, _rx) = self.begin(self.address(holder).await, &request).await?;
         let Session::Prove(mut confirmed) = request else {
             unreachable!()
         };
-        let conn = &conn;
+        let (conn, ids) = (&conn, &ids);
         let mut answers = stream::iter(hashes)
             .map(|hash| async move {
-                let Ok(_held) = timeout(PROOF, self.in_use.prove(hash)).await else {
-                    return Some((hash, false));
+                let _held = match ids.get(&hash) {
+                    Some(id) => match timeout(PROOF, self.in_use.prove(*id)).await {
+                        Ok(held) => Some(held),
+                        Err(_) => return Some((hash, false)),
+                    },
+                    None => None,
                 };
                 let proof = timeout(PROOF, check_pieces(conn, hash)).await.ok()?;
                 if let Err(error) = &proof {
@@ -166,19 +190,8 @@ impl RunningPeer {
 
     pub(super) async fn serve_proofs(&self, conn: Connection, sites: SiteHashes) -> Result<()> {
         let writer = self.archive_writer()?;
-        let chunks = blocking(move || {
-            writer.with_store(|store| {
-                let mut chunks = BTreeMap::<Hash, SealedChunk>::new();
-                for (site, hashes) in sites {
-                    let files = store.sealed_chunks(&site)?.into_iter().map(keep::chunk);
-                    let asked = files.filter(|chunk| hashes.contains(&chunk.hash));
-                    chunks.extend(asked.map(|chunk| (chunk.hash, chunk)));
-                }
-                Ok::<_, std::io::Error>(chunks)
-            })
-        })
-        .await??;
-        let (conn, chunks) = (&conn, &chunks);
+        let files = blocking(move || held_files(&writer, sites)).await??;
+        let (conn, files) = (&conn, &files);
         stream::unfold((), |()| async {
             let streams = conn.accept_bi().await.ok()?;
             Some((streams, ()))
@@ -186,7 +199,7 @@ impl RunningPeer {
         .for_each_concurrent(AT_ONCE, |streams| async move {
             let sent = self.send_blob(conn, streams, |request| {
                 ensure!(request.ranges.is_blob(), "expected one chunk");
-                chunks.get(&request.hash).copied().context("no such chunk")
+                files.get(&request.hash).copied().context("no such chunk")
             });
             if let Err(error) = sent.await {
                 tracing::debug!(
