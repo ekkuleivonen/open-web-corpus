@@ -291,13 +291,13 @@ async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_a
             .unwrap()
             .is_none()
     );
-    assert!(fixture.listener.path().exists());
     assert!(fixture.state.active().is_err());
     assert!(
         timeout(Duration::from_millis(100), fixture.listener.accept())
             .await
             .is_err()
     );
+    assert!(fixture.listener.path().exists());
 }
 
 #[tokio::test]
