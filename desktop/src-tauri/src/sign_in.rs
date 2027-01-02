@@ -41,6 +41,7 @@ const PAUSE: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 const CHANGED: &str = "This computer’s key isn’t the one you trusted before. If you didn’t reinstall it, someone may be pretending to be it. To trust the new key, remove the old one in Terminal:";
 
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum SignIn {
