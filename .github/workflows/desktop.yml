@@ -112,7 +112,13 @@ jobs:
           $seeded = if ($origPath) { "$origPath;$sentinel" } else { $sentinel }
           $envKey.SetValue('Path', $seeded, 'ExpandString')
           $envKey.Close()
-          $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          $proc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          $null = $proc.Handle
+          if (-not $proc.WaitForExit(120000)) {
+            $proc.Kill()
+            Write-Error "Silent NSIS install timed out after 120s"
+            exit 1
+          }
           if ($proc.ExitCode -ne 0) {
             Write-Error "Silent NSIS install failed with exit code $($proc.ExitCode)"
             exit 1
@@ -194,7 +200,13 @@ jobs:
             Write-Error "Expected HKCU Run entry before reinstall"
             exit 1
           }
-          $reinstallProc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          $reinstallProc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          $null = $reinstallProc.Handle
+          if (-not $reinstallProc.WaitForExit(120000)) {
+            $reinstallProc.Kill()
+            Write-Error "Silent NSIS reinstall while peer running timed out after 120s"
+            exit 1
+          }
           if ($reinstallProc.ExitCode -ne 0) {
             Write-Error "Silent NSIS reinstall while peer running failed with exit code $($reinstallProc.ExitCode)"
             exit 1
