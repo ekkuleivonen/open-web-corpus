@@ -1,6 +1,8 @@
 use super::ends::wait_for;
 use super::*;
-use crate::running_peer::{SealedChunk, chunks::Chunks, keep::chunk};
+use crate::running_peer::{
+    SealedChunk, chunks::Chunks, keep::chunk, proofs::check_pieces, protocol::Session,
+};
 use owc_ranking::Offer;
 use std::path::PathBuf;
 
@@ -714,4 +716,195 @@ async fn a_peer_that_answers_questions_all_the_time_still_lets_go() -> Result<()
         assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, []);
     }
     Ok(())
+}
+
+fn claim(peer: &Peer, everything: bool) {
+    let claims = &peer.service.claims_everything;
+    claims.store(everything, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tokio::test]
+async fn an_archiver_keeps_its_copy_until_every_claimed_copy_is_proven() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let displaced = &copies.peers[6].service;
+    let store = &copies.stores[6];
+    store.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    let confirm = async || {
+        for peer in &copies.peers[..3] {
+            let confirmed = displaced
+                .keep
+                .confirm(displaced, SITE, peer.id(), files.clone());
+            confirmed.await?;
+        }
+        Ok::<_, anyhow::Error>(store.with_store(|s| s.has_site(SITE)))
+    };
+    claim(&copies.peers[1], true);
+    copies.damage(1)?;
+    assert!(confirm().await?);
+    fs::remove_file(copies.path(1))?;
+    assert!(confirm().await?);
+    fs::write(copies.path(1), &copies.good[0])?;
+    claim(&copies.peers[1], false);
+    assert!(!confirm().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_keeps_its_input_when_a_second_copy_is_only_claimed() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (indexer, store) = (&copies.peers[5].service, &copies.stores[5]);
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    owc_store::build_missing_rows(copies.peers[5].dir.path(), &Default::default())?;
+    for at in 1..3 {
+        claim(&copies.peers[at], true);
+        fs::remove_file(copies.path(at))?;
+    }
+    indexer.keep.cleanup_index(indexer, SITE.into()).await?;
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::write(copies.path(2), &copies.good[0])?;
+    indexer.keep.cleanup_index(indexer, SITE.into()).await?;
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_is_not_deleted_while_its_pages_are_only_claimed_elsewhere() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let copies = Copies::new(1).await?;
+    let good = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let peer = &copies.peers[6].service;
+    copies.stores[6].with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
+    for at in 0..3 {
+        claim(&copies.peers[at], true);
+        copies.damage(at)?;
+    }
+    let mut leaving = peer.leave(peer.endpoint.id()).await.unwrap();
+    let mut board = copies.board.clone();
+    board.retain(|offer| offer.id != peer.endpoint.id().to_string());
+    for other in &copies.peers {
+        other.service.keep.refresh(board.clone());
+    }
+    let decision = leaving.request(Delete).await;
+    assert!(matches!(decision, Decision::Unconfirmed(h) if h.without_copy == 1));
+    let marker = copies.peers[6].dir.path().join(crate::network::DELETING);
+    assert!(!marker.exists());
+    copies.damage(6)?;
+    fs::write(copies.path(2), &copies.good[0])?;
+    let decision = leaving.request(Delete).await;
+    assert!(matches!(decision, Decision::Deleting(h, _) if h.one_copy == 1));
+    assert!(marker.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let [asking, other] = [0, 6].map(|at| &copies.peers[at]);
+    let file = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let chunk = chunk(file);
+    let fetched = tempfile::NamedTempFile::new()?;
+    let proving = asking.service.pauses.pause(file.id);
+    let mut fetch = std::pin::pin!(
+        other
+            .service
+            .fetch_chunk(asking.id(), SITE, chunk, &fetched)
+    );
+    let early = timeout(Duration::from_millis(500), &mut fetch).await;
+    assert!(early.is_err() && fs::read(fetched.path())?.is_empty());
+    let wanted = vec![(SITE.to_owned(), vec![chunk.hash])];
+    let mut relayed = std::pin::pin!(other.service.proven(asking.id(), wanted.clone()));
+    let early = timeout(Duration::from_millis(500), &mut relayed).await;
+    assert!(early.is_err());
+    drop(proving);
+    fetch.await?;
+    assert_eq!(fs::read(fetched.path())?, copies.good[0]);
+    assert_eq!(relayed.await?, wanted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
+    for (size, end) in [
+        (8 << 10, 1 << 10),
+        (100 << 10, 1 << 10),
+        (1 << 20, 32 << 10),
+    ] {
+        let copies = Copies::new(1).await?;
+        let file = long_chunk(&copies.stores[0], size)?;
+        assert!(file.end > size as u64 / 2 && (size > 100 << 10 || file.end <= 80 << 10));
+        let long = chunk(file);
+        let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
+        let wanted = vec![(SITE.to_owned(), vec![long.hash])];
+        let prove = || asking.service.proven(holder.id(), wanted.clone());
+        assert_eq!(prove().await?, wanted);
+        let session = Session::Prove(wanted.clone());
+        let address = asking.service.address(holder.id()).await;
+        let (conn, _rx) = asking.service.begin(address, &session).await?;
+        let checked = check_pieces(&conn, long.hash).await?;
+        assert!(
+            checked > 64 << 10 || checked == file.end,
+            "{checked} of {}",
+            file.end
+        );
+        let path = long.path(holder.dir.path());
+        let mut bytes = fs::read(&path)?;
+        let kept = bytes.len() - end;
+        bytes[..kept].fill(0);
+        fs::write(&path, bytes)?;
+        holder
+            .service
+            .note_read(long, crate::running_peer::disk::Stamp::read(&path)?);
+        assert_eq!(prove().await?, [(SITE.to_owned(), vec![])]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_pauses_a_transfer_and_does_not_wait_for_it() -> Result<()> {
+    use futures::StreamExt;
+    use iroh_blobs::get::request::{GetBlobItem, get_blob};
+    let copies = Copies::new(1).await?;
+    let file = long_chunk(&copies.stores[0], 8 << 20)?;
+    assert!(file.end > 4 << 20);
+    let [asking, holder, slow] = [0, 1, 6].map(|at| &copies.peers[at]);
+    holder.service.follow(SITE, asking.id(), false).await?;
+    let hash = chunk(file).hash;
+    let session = Session::Chunk(SITE.to_owned(), hash);
+    let address = slow.service.address(asking.id()).await;
+    let (conn, _rx) = slow.service.begin(address, &session).await?;
+    let mut transfer = get_blob(conn, hash);
+    transfer.next().await;
+    let wanted = vec![(SITE.to_owned(), vec![hash])];
+    let proof = asking.service.proven(holder.id(), wanted.clone());
+    assert_eq!(timeout(Duration::from_secs(5), proof).await??, wanted);
+    let pause = asking.service.pauses.pause(file.id);
+    let mut rest = std::pin::pin!(async {
+        loop {
+            match transfer.next().await {
+                Some(GetBlobItem::Item(_)) => (),
+                Some(GetBlobItem::Done(stats)) => break Some(stats.payload_bytes_read),
+                _ => break None,
+            }
+        }
+    });
+    let early = timeout(Duration::from_secs(1), &mut rest).await;
+    assert!(early.is_err());
+    drop(pause);
+    assert_eq!(rest.await, Some(file.end));
+    Ok(())
+}
+
+fn long_chunk(store: &CrawlStore, size: usize) -> Result<owc_store::ArchiveChunk> {
+    let body: String = (0..size)
+        .map(|_| char::from(rand::random_range(b'a'..=b'z')))
+        .collect();
+    let mut record = CaptureRecord::new("https://example.com/long", 9, "terms");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
+    store.with_store(|s| s.archive_group(&[page]))?;
+    store.with_store(|s| s.seal_site(SITE))?;
+    let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+    Ok(files.into_iter().max_by_key(|file| file.end).unwrap())
 }

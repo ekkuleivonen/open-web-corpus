@@ -110,6 +110,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Index / Indexer** — The index is the set of tables built from a segment’s archive chunks. An indexer builds the tables and answers SQL. It can rebuild the tables from the archive.
 
+**Storage proof** — Randomly chosen pieces of a sealed chunk that an archiver sends, checked against the chunk’s hash. A peer asks for one before it deletes its own copy.
+
 **Displaced** — A peer is displaced for a segment when it still has data for it — including when it stepped in for unreachable holders — and is not one of the holders the ranking names to keep it. It then has a **segment for others**. A displaced indexer keeps its tables and goes on answering until every current indexer can. A displaced archiver keeps its chunks until every current archiver has confirmed them. The peer report says whether a peer has any segments for others.
 
 **Moving data** — A peer is moving data when it isn’t ready for Index or still has segments for others. While a peer that matters to a question is moving data, the answer isn’t complete and says so.

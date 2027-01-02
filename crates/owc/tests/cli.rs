@@ -23,7 +23,7 @@ fn owc_bin() -> &'static str {
 
 fn short_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
-        .prefix("owc")
+        .prefix("owc-")
         .tempdir_in("/tmp")
         .unwrap()
 }

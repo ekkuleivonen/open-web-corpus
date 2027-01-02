@@ -578,6 +578,7 @@ impl RunningPeer {
             input.read_exact(&mut bytes).await?;
             let frame = Frame::Data(site.into(), file, offset, sealed);
             offset += bytes.len() as u64;
+            self.pauses.wait(file.id).await;
             let reply = exchange(turns, frame, bytes).await?;
             if matches!(reply, Reply::Seal) && !sealed {
                 self.seal_for_holder(site, id, Some(file.id)).await?;
