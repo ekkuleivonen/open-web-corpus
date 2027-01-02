@@ -6,9 +6,9 @@ use std::sync::Mutex;
 use owc_control::{Client, ClientError, peer_dir};
 use owc_update::{
     CachedCheck, CheckOutcome, DesktopInstall, ReleaseInfo, ReleaseSource, StagedDesktop,
-    cached_update, check_desktop_install_target, check_for_update, current_target,
-    install_staged_desktop, is_newer, now_unix_secs, read_fresh_cache, stage_desktop,
-    sync_desktop_links, updates_disabled, write_cache,
+    cached_update, check_desktop_install_target, check_for_update, cleanup_install_dir,
+    current_target, install_staged_desktop, is_newer, now_unix_secs, read_fresh_cache,
+    stage_desktop, sync_desktop_links, updates_disabled, write_cache,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -52,6 +52,9 @@ pub struct AppUpdateState {
 
 impl AppUpdateState {
     pub fn new(data_dir: PathBuf) -> Self {
+        if let Ok(exe) = std::env::current_exe() {
+            cleanup_install_dir(&exe);
+        }
         let current_version = env!("CARGO_PKG_VERSION").to_owned();
         let (can_self_update, block_reason) = install_eligibility();
         let cached = if updates_disabled() {
@@ -368,6 +371,16 @@ pub async fn apply_app_update(
                 });
                 return Err(message);
             }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline {
+                if matches!(
+                    Client::connect(&local_peer).await,
+                    Err(ClientError::NotRunning(_))
+                ) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}
@@ -429,11 +442,13 @@ pub async fn apply_app_update(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn(),
-        DesktopInstall::LinuxDir { .. } => std::process::Command::new(&relaunch_target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn(),
+        DesktopInstall::LinuxDir { .. } | DesktopInstall::WindowsDir { .. } => {
+            std::process::Command::new(&relaunch_target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        }
     };
     if let Err(error) = spawn_result {
         let message = format!(

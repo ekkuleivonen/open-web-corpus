@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -93,12 +93,24 @@ impl ReleaseSource {
     }
 }
 
+fn is_windows_target(target: &str) -> bool {
+    target.contains("windows")
+}
+
 pub fn cli_archive_name(target: &str) -> String {
-    format!("owc-{target}.tar.gz")
+    if is_windows_target(target) {
+        format!("owc-{target}.zip")
+    } else {
+        format!("owc-{target}.tar.gz")
+    }
 }
 
 pub fn desktop_archive_name(target: &str) -> String {
-    format!("open-web-corpus-desktop-{target}.tar.gz")
+    if is_windows_target(target) {
+        format!("open-web-corpus-desktop-{target}.zip")
+    } else {
+        format!("open-web-corpus-desktop-{target}.tar.gz")
+    }
 }
 
 pub fn updates_disabled() -> bool {
@@ -116,6 +128,7 @@ pub fn current_target() -> Result<&'static str> {
         ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
         ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
+        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         (os, arch) => bail!("unsupported platform for self-update: {os}/{arch}"),
     }
 }
@@ -449,9 +462,80 @@ pub fn unpack_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn unpack_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+    let file = File::open(archive_path)
+        .with_context(|| format!("cannot open {}", archive_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("cannot read zip archive {}", archive_path.display()))?;
+    let mut total_unpacked: u64 = 0;
+    let mut buf = [0u8; 32 * 1024];
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(rel) = entry.enclosed_name() else {
+            let name = String::from_utf8_lossy(entry.name_raw());
+            bail!("archive contained an unsafe path: {name}");
+        };
+        ensure!(
+            !rel.is_absolute()
+                && rel.components().all(|c| !matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )),
+            "archive contained an unsafe path: {}",
+            rel.display()
+        );
+        ensure!(
+            !entry.is_symlink(),
+            "archive contained an unsupported link: {}",
+            rel.display()
+        );
+        let out_path = dest_dir.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out = File::create(&out_path)?;
+        loop {
+            let read = entry.read(&mut buf)?;
+            if read == 0 {
+                break;
+            }
+            total_unpacked = total_unpacked.saturating_add(read as u64);
+            ensure!(
+                total_unpacked <= MAX_ARCHIVE_BYTES,
+                "archive exceeded the maximum allowed unpacked size"
+            );
+            out.write_all(&buf[..read])?;
+        }
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn canonical_install_path(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        if let Some(raw) = resolved.to_str()
+            && let Some(stripped) = raw.strip_prefix(r"\\?\")
+            && !stripped.starts_with(r"UNC\")
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    resolved
+}
+
+fn normalized_path_str(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 pub fn check_cli_install_target(exe_path: &Path) -> Result<PathBuf> {
-    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
-    let path_str = resolved.to_string_lossy();
+    let resolved = canonical_install_path(exe_path);
+    let path_str = normalized_path_str(&resolved);
     if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
         bail!(
             "This looks like a development build ({}). Rebuild from source instead of running `owc update`.",
@@ -467,7 +551,7 @@ pub fn check_cli_install_target(exe_path: &Path) -> Result<PathBuf> {
     let parent = resolved
         .parent()
         .ok_or_else(|| anyhow!("cannot determine install folder for {}", resolved.display()))?;
-    if parent.join("owc-desktop").is_file() {
+    if parent.join("owc-desktop").is_file() || parent.join("owc-desktop.exe").is_file() {
         bail!(
             "This owc belongs to the Open Web Corpus desktop app ({}). Update from the desktop app so both stay in sync.",
             resolved.display()
@@ -512,8 +596,20 @@ fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn hidden_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn hidden_command(program: &Path) -> Command {
+    Command::new(program)
+}
+
 async fn verify_staged_version(binary: &Path, expected_version: &str) -> Result<()> {
-    let output = Command::new(binary)
+    let output = hidden_command(binary)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
@@ -536,7 +632,7 @@ async fn run_staged_browser_install(binary: &Path, data_dir: Option<&Path>) -> R
     if std::env::var_os(NO_BROWSER_ENV).is_some() {
         return Ok(());
     }
-    let mut cmd = Command::new(binary);
+    let mut cmd = hidden_command(binary);
     if let Some(dir) = data_dir {
         cmd.arg("--data").arg(dir);
     }
@@ -576,11 +672,17 @@ pub async fn stage_cli(
         download_verified_archive(source, &target.to_string(), &archive_name, dir.path()).await?;
     let unpack_dir = dir.path().join("unpacked");
     fs::create_dir_all(&unpack_dir)?;
-    unpack_tar_gz(&archive_path, &unpack_dir)?;
-    let binary = unpack_dir.join("owc");
+    let binary = if is_windows_target(target_triple) {
+        unpack_zip(&archive_path, &unpack_dir)?;
+        unpack_dir.join("owc.exe")
+    } else {
+        unpack_tar_gz(&archive_path, &unpack_dir)?;
+        unpack_dir.join("owc")
+    };
     ensure!(
         binary.is_file(),
-        "archive {archive_name} did not contain owc"
+        "archive {archive_name} did not contain {}",
+        binary.file_name().unwrap_or_default().to_string_lossy()
     );
     set_executable(&binary)?;
     verify_staged_version(&binary, &target.to_string()).await?;
@@ -594,35 +696,157 @@ pub async fn stage_cli(
     })
 }
 
+const WINDOWS_OLD_PREFIX: &str = ".owc-update-old-";
+const WINDOWS_BACKUP_PREFIX: &str = ".owc-update-backup-";
+
+fn same_as_current_exe(path: &Path) -> bool {
+    let Ok(current) = std::env::current_exe().and_then(fs::canonicalize) else {
+        return false;
+    };
+    let Ok(target) = fs::canonicalize(path) else {
+        return false;
+    };
+    current == target
+}
+
+pub fn cleanup_install_dir(exe_path: &Path) {
+    if let Some(dir) = canonical_install_path(exe_path).parent() {
+        cleanup_old_update_files(dir);
+    }
+}
+
+fn cleanup_old_update_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with(WINDOWS_OLD_PREFIX) || name.starts_with(WINDOWS_BACKUP_PREFIX)
+        }) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_retryable_windows_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(windows)]
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if is_retryable_windows_error(&error) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+fn unique_prefixed_path(dir: &Path, prefix: &str, stem: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    dir.join(format!("{prefix}{stem}-{}-{nanos}.old", std::process::id()))
+}
+
+fn stage_temp_copy(staged: &Path, parent: &Path) -> Result<tempfile::NamedTempFile> {
+    let mut temp = Builder::new()
+        .prefix(".owc-replace-")
+        .tempfile_in(parent)
+        .with_context(|| format!("cannot stage replacement in {}", parent.display()))?;
+    let mut src = File::open(staged)
+        .with_context(|| format!("cannot open staged binary {}", staged.display()))?;
+    io::copy(&mut src, &mut temp)?;
+    temp.flush()?;
+    set_executable(temp.path())?;
+    Ok(temp)
+}
+
+fn replace_file_in_place(staged: &Path, dest: &Path) -> Result<()> {
+    ensure!(
+        !dest.is_dir(),
+        "cannot replace directory {}",
+        dest.display()
+    );
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow!("cannot determine parent directory for {}", dest.display()))?;
+    let temp = stage_temp_copy(staged, parent)?;
+    #[cfg(not(windows))]
+    {
+        temp.persist(dest)
+            .map_err(|error| error.error)
+            .with_context(|| format!("cannot replace {}", dest.display()))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let err = match temp.persist(dest) {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if !dest.exists() || !is_retryable_windows_error(&err.error) {
+            return Err(err.error).with_context(|| format!("cannot replace {}", dest.display()));
+        }
+        let stem = dest
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("bin");
+        let aside = unique_prefixed_path(parent, WINDOWS_OLD_PREFIX, stem);
+        rename_with_retry(dest, &aside)
+            .with_context(|| format!("cannot move current {} aside", dest.display()))?;
+        if let Err(persist_err) = err.file.persist(dest) {
+            let _ = rename_with_retry(&aside, dest);
+            return Err(persist_err.error)
+                .with_context(|| format!("cannot replace {}", dest.display()));
+        }
+        let _ = fs::remove_file(&aside);
+        Ok(())
+    }
+}
+
 pub fn replace_executable(staged: &Path, target_path: Option<&Path>) -> Result<()> {
     match target_path {
         None => self_replace::self_replace(staged)
             .context("could not replace the running owc executable"),
+        Some(dest) if same_as_current_exe(dest) => self_replace::self_replace(staged)
+            .context("could not replace the running owc executable"),
         Some(dest) => {
-            let parent = dest.parent().ok_or_else(|| {
-                anyhow!("cannot determine parent directory for {}", dest.display())
-            })?;
-            let mut temp = Builder::new()
-                .prefix(".owc-replace-")
-                .tempfile_in(parent)
-                .with_context(|| format!("cannot stage replacement in {}", parent.display()))?;
-            let mut src = File::open(staged)
-                .with_context(|| format!("cannot open staged binary {}", staged.display()))?;
-            io::copy(&mut src, &mut temp)?;
-            temp.flush()?;
-            set_executable(temp.path())?;
-            temp.persist(dest)
-                .map_err(|error| error.error)
-                .with_context(|| format!("cannot replace {}", dest.display()))?;
-            Ok(())
+            if let Some(parent) = dest.parent() {
+                cleanup_old_update_files(parent);
+            }
+            replace_file_in_place(staged, dest)
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopInstall {
-    MacApp { app_dir: PathBuf, exe_name: String },
-    LinuxDir { install_dir: PathBuf },
+    MacApp {
+        app_dir: PathBuf,
+        exe_name: String,
+    },
+    LinuxDir {
+        install_dir: PathBuf,
+    },
+    WindowsDir {
+        install_dir: PathBuf,
+        exe_name: String,
+    },
 }
 
 impl DesktopInstall {
@@ -630,6 +854,7 @@ impl DesktopInstall {
         match self {
             DesktopInstall::MacApp { app_dir, .. } => app_dir.join("Contents/MacOS/owc"),
             DesktopInstall::LinuxDir { install_dir } => install_dir.join("owc"),
+            DesktopInstall::WindowsDir { install_dir, .. } => install_dir.join("owc.exe"),
         }
     }
 
@@ -637,20 +862,25 @@ impl DesktopInstall {
         match self {
             DesktopInstall::MacApp { app_dir, .. } => app_dir.clone(),
             DesktopInstall::LinuxDir { install_dir } => install_dir.join("owc-desktop"),
+            DesktopInstall::WindowsDir {
+                install_dir,
+                exe_name,
+            } => install_dir.join(exe_name),
         }
     }
 
     fn destination_dir(&self) -> &Path {
         match self {
             DesktopInstall::MacApp { app_dir, .. } => app_dir,
-            DesktopInstall::LinuxDir { install_dir } => install_dir,
+            DesktopInstall::LinuxDir { install_dir }
+            | DesktopInstall::WindowsDir { install_dir, .. } => install_dir,
         }
     }
 }
 
 pub fn check_desktop_install_target(exe_path: &Path) -> Result<DesktopInstall> {
-    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
-    let path_str = resolved.to_string_lossy();
+    let resolved = canonical_install_path(exe_path);
+    let path_str = normalized_path_str(&resolved);
     if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
         bail!(
             "This looks like a development build ({}). Rebuild from source instead of updating in-app.",
@@ -690,6 +920,28 @@ pub fn check_desktop_install_target(exe_path: &Path) -> Result<DesktopInstall> {
             app_dir: app_dir.to_path_buf(),
             exe_name,
         }
+    } else if cfg!(windows)
+        || resolved
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        let install_dir = resolved
+            .parent()
+            .ok_or_else(|| anyhow!("cannot determine install folder for {}", resolved.display()))?;
+        let exe_name = resolved
+            .file_name()
+            .ok_or_else(|| anyhow!("cannot determine Windows executable name"))?
+            .to_string_lossy()
+            .into_owned();
+        ensure!(
+            install_dir.join("owc.exe").is_file(),
+            "Cannot locate bundled owc.exe beside {}. Reinstall using the desktop installer.",
+            resolved.display()
+        );
+        DesktopInstall::WindowsDir {
+            install_dir: install_dir.to_path_buf(),
+            exe_name,
+        }
     } else {
         let install_dir = resolved
             .parent()
@@ -704,18 +956,23 @@ pub fn check_desktop_install_target(exe_path: &Path) -> Result<DesktopInstall> {
         }
     };
 
-    let dest = install.destination_dir();
-    let parent = dest
-        .parent()
-        .ok_or_else(|| anyhow!("cannot determine parent directory for {}", dest.display()))?;
+    let probe_dir = match &install {
+        DesktopInstall::WindowsDir { install_dir, .. } => install_dir.as_path(),
+        DesktopInstall::MacApp { .. } | DesktopInstall::LinuxDir { .. } => {
+            let dest = install.destination_dir();
+            dest.parent().ok_or_else(|| {
+                anyhow!("cannot determine parent directory for {}", dest.display())
+            })?
+        }
+    };
     Builder::new()
         .prefix(".owc-desktop-probe-")
-        .tempfile_in(parent)
+        .tempfile_in(probe_dir)
         .map_err(|_| {
             anyhow!(
                 "Cannot replace {} because {} is not writable.",
-                dest.display(),
-                parent.display()
+                install.destination_dir().display(),
+                probe_dir.display()
             )
         })?;
     Ok(install)
@@ -749,7 +1006,11 @@ pub async fn stage_desktop(
         download_verified_archive(source, &target.to_string(), &archive_name, dir.path()).await?;
     let unpack_dir = dir.path().join("unpacked");
     fs::create_dir_all(&unpack_dir)?;
-    unpack_tar_gz(&archive_path, &unpack_dir)?;
+    if is_windows_target(target_triple) {
+        unpack_zip(&archive_path, &unpack_dir)?;
+    } else {
+        unpack_tar_gz(&archive_path, &unpack_dir)?;
+    }
 
     let (payload_dir, owc_binary) = if target_triple.contains("apple-darwin") {
         let app = unpack_dir.join("Open Web Corpus.app");
@@ -760,6 +1021,14 @@ pub async fn stage_desktop(
         );
         set_executable(&owc)?;
         (app, owc)
+    } else if is_windows_target(target_triple) {
+        let desktop_bin = unpack_dir.join("owc-desktop.exe");
+        let owc = unpack_dir.join("owc.exe");
+        ensure!(
+            desktop_bin.is_file() && owc.is_file(),
+            "archive {archive_name} did not contain owc-desktop.exe and owc.exe"
+        );
+        (unpack_dir, owc)
     } else {
         let desktop_bin = unpack_dir.join("owc-desktop");
         let owc = unpack_dir.join("owc");
@@ -804,7 +1073,123 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn swap_staged_binary(
+    temp: tempfile::NamedTempFile,
+    dest: &Path,
+    install_dir: &Path,
+    stem: &str,
+) -> Result<Option<PathBuf>> {
+    let backup = if dest.exists() {
+        let aside = unique_prefixed_path(install_dir, WINDOWS_BACKUP_PREFIX, stem);
+        rename_with_retry(dest, &aside)
+            .with_context(|| format!("could not move current {} aside", dest.display()))?;
+        Some(aside)
+    } else {
+        None
+    };
+    if let Err(error) = temp.persist(dest) {
+        if let Some(aside) = &backup {
+            let _ = rename_with_retry(aside, dest);
+        }
+        return Err(error.error).with_context(|| format!("could not install {}", dest.display()));
+    }
+    Ok(backup)
+}
+
+fn rollback_binary(dest: &Path, backup: &Path, install_dir: &Path, stem: &str) {
+    let trash = unique_prefixed_path(install_dir, WINDOWS_OLD_PREFIX, stem);
+    if rename_with_retry(dest, &trash).is_ok() {
+        let _ = rename_with_retry(backup, dest);
+        let _ = fs::remove_file(&trash);
+    }
+}
+
+fn install_windows_desktop(
+    staged: &StagedDesktop,
+    install_dir: &Path,
+    exe_name: &str,
+) -> Result<PathBuf> {
+    install_windows_desktop_with(staged, install_dir, exe_name, swap_staged_binary)
+}
+
+fn install_windows_desktop_with<F>(
+    staged: &StagedDesktop,
+    install_dir: &Path,
+    exe_name: &str,
+    swap_desktop: F,
+) -> Result<PathBuf>
+where
+    F: FnOnce(tempfile::NamedTempFile, &Path, &Path, &str) -> Result<Option<PathBuf>>,
+{
+    cleanup_old_update_files(install_dir);
+    let staged_owc = staged.payload_dir.join("owc.exe");
+    let staged_desktop = staged.payload_dir.join("owc-desktop.exe");
+    ensure!(
+        staged_owc.is_file() && staged_desktop.is_file(),
+        "staged Windows desktop update is missing owc-desktop.exe or owc.exe"
+    );
+
+    let dest_owc = install_dir.join("owc.exe");
+    let dest_desktop = install_dir.join(exe_name);
+    ensure!(
+        !dest_owc.is_dir(),
+        "cannot replace directory {}",
+        dest_owc.display()
+    );
+    ensure!(
+        !dest_desktop.is_dir(),
+        "cannot replace directory {}",
+        dest_desktop.display()
+    );
+
+    let temp_owc = stage_temp_copy(&staged_owc, install_dir)?;
+    let temp_desktop = stage_temp_copy(&staged_desktop, install_dir)?;
+
+    for entry in fs::read_dir(&staged.payload_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if lower == "owc.exe" || lower == "owc-desktop.exe" {
+            continue;
+        }
+        let from = entry.path();
+        let to = install_dir.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if entry.file_type()?.is_file() {
+            replace_file_in_place(&from, &to)?;
+        }
+    }
+
+    let owc_backup = swap_staged_binary(temp_owc, &dest_owc, install_dir, "owc")?;
+
+    let desktop_backup = match swap_desktop(temp_desktop, &dest_desktop, install_dir, "desktop") {
+        Ok(backup) => backup,
+        Err(error) => {
+            if let Some(backup) = &owc_backup {
+                rollback_binary(&dest_owc, backup, install_dir, "owc-rollback");
+            }
+            return Err(error);
+        }
+    };
+
+    if let Some(backup) = owc_backup {
+        let _ = fs::remove_file(backup);
+    }
+    if let Some(backup) = desktop_backup {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(dest_desktop)
+}
+
 pub fn install_staged_desktop(staged: &StagedDesktop, target: &DesktopInstall) -> Result<PathBuf> {
+    if let DesktopInstall::WindowsDir {
+        install_dir,
+        exe_name,
+    } = target
+    {
+        return install_windows_desktop(staged, install_dir, exe_name);
+    }
     let dest = target.destination_dir();
     let parent = dest
         .parent()
@@ -1051,6 +1436,7 @@ mod tests {
         (format!("http://{addr}/releases"), handle)
     }
 
+    #[cfg(unix)]
     fn make_tar_gz(name: &str, content: &[u8]) -> Vec<u8> {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         {
@@ -1063,6 +1449,66 @@ mod tests {
             builder.finish().unwrap();
         }
         gz.finish().unwrap()
+    }
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let cursor = io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, content) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn windows_archive_names_and_zip_unpack_reject_unsafe_paths_and_symlinks() {
+        assert_eq!(
+            cli_archive_name("x86_64-pc-windows-msvc"),
+            "owc-x86_64-pc-windows-msvc.zip"
+        );
+        assert_eq!(
+            desktop_archive_name("x86_64-pc-windows-msvc"),
+            "open-web-corpus-desktop-x86_64-pc-windows-msvc.zip"
+        );
+        assert_eq!(
+            cli_archive_name("x86_64-unknown-linux-gnu"),
+            "owc-x86_64-unknown-linux-gnu.tar.gz"
+        );
+
+        let dir = TempDir::new().unwrap();
+        let good_zip = dir.path().join("good.zip");
+        fs::write(
+            &good_zip,
+            make_zip(&[("owc.exe", b"MZ-new"), ("nested/LICENSE", b"MIT\n")]),
+        )
+        .unwrap();
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        unpack_zip(&good_zip, &out).unwrap();
+        assert_eq!(fs::read(out.join("owc.exe")).unwrap(), b"MZ-new");
+        assert_eq!(fs::read(out.join("nested/LICENSE")).unwrap(), b"MIT\n");
+
+        let traversal_zip = dir.path().join("traversal.zip");
+        fs::write(&traversal_zip, make_zip(&[("../escape.txt", b"bad")])).unwrap();
+        let bad_out = dir.path().join("bad-out");
+        fs::create_dir_all(&bad_out).unwrap();
+        let err = unpack_zip(&traversal_zip, &bad_out).unwrap_err();
+        assert!(err.to_string().contains("unsafe path"), "{err}");
+
+        let symlink_zip = dir.path().join("symlink.zip");
+        let cursor = io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        writer
+            .add_symlink("link", "target", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        fs::write(&symlink_zip, writer.finish().unwrap().into_inner()).unwrap();
+        let sym_out = dir.path().join("sym-out");
+        fs::create_dir_all(&sym_out).unwrap();
+        let err = unpack_zip(&symlink_zip, &sym_out).unwrap_err();
+        assert!(err.to_string().contains("unsupported link"), "{err}");
     }
 
     #[tokio::test]
@@ -1116,6 +1562,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stage_cli_verifies_checksum_version_and_replaces() {
         let script = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'owc 0.2.0'; exit 0; fi\nexit 0\n";
@@ -1163,6 +1610,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stage_cli_rejects_bad_checksum_downgrade_and_wrong_version() {
         let wrong_script = b"#!/bin/sh\necho 'owc 0.1.99'\n";
@@ -1289,12 +1737,96 @@ mod tests {
             DesktopInstall::MacApp { .. }
         ));
 
+        #[cfg(not(windows))]
         assert!(matches!(
             check_desktop_install_target(&desktop_dir.join("owc-desktop")).unwrap(),
             DesktopInstall::LinuxDir { .. }
         ));
+
+        let win_dir = dir.path().join("Open Web Corpus");
+        fs::create_dir_all(&win_dir).unwrap();
+        let win_owc = win_dir.join("owc.exe");
+        let win_desktop = win_dir.join("owc-desktop.exe");
+        fs::write(&win_owc, b"").unwrap();
+        fs::write(&win_desktop, b"").unwrap();
+        let err = check_cli_install_target(&win_owc).unwrap_err();
+        assert!(err.to_string().contains("desktop app"), "{err}");
+        let win_install = check_desktop_install_target(&win_desktop).unwrap();
+        assert_eq!(
+            win_install,
+            DesktopInstall::WindowsDir {
+                install_dir: canonical_install_path(&win_dir),
+                exe_name: "owc-desktop.exe".into(),
+            }
+        );
+        assert_eq!(
+            win_install.bundled_owc_path(),
+            win_install.destination_dir().join("owc.exe")
+        );
+        assert_eq!(
+            win_install.relaunch_target(),
+            win_install.destination_dir().join("owc-desktop.exe")
+        );
     }
 
+    #[test]
+    fn windows_desktop_install_updates_files_and_rolls_back_owc_when_desktop_replace_fails() {
+        let root = TempDir::new().unwrap();
+        let install_dir = root.path().join("Open Web Corpus");
+        let payload_dir = root.path().join("payload");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&payload_dir).unwrap();
+        fs::write(install_dir.join("owc.exe"), b"old-owc").unwrap();
+        fs::write(install_dir.join("owc-desktop.exe"), b"old-desktop").unwrap();
+        fs::write(payload_dir.join("owc.exe"), b"new-owc").unwrap();
+        fs::write(payload_dir.join("owc-desktop.exe"), b"new-desktop").unwrap();
+        fs::write(payload_dir.join("LICENSE"), b"MIT\n").unwrap();
+
+        let staged = StagedDesktop {
+            _dir: TempDir::new().unwrap(),
+            payload_dir: payload_dir.clone(),
+            owc_binary: payload_dir.join("owc.exe"),
+            version: "0.2.0".into(),
+            url: "https://example.test/v0.2.0".into(),
+        };
+        let target = DesktopInstall::WindowsDir {
+            install_dir: install_dir.clone(),
+            exe_name: "owc-desktop.exe".into(),
+        };
+        let relaunch = install_staged_desktop(&staged, &target).unwrap();
+        assert_eq!(relaunch, install_dir.join("owc-desktop.exe"));
+        assert_eq!(fs::read(install_dir.join("owc.exe")).unwrap(), b"new-owc");
+        assert_eq!(
+            fs::read(install_dir.join("owc-desktop.exe")).unwrap(),
+            b"new-desktop"
+        );
+        assert_eq!(fs::read(install_dir.join("LICENSE")).unwrap(), b"MIT\n");
+
+        fs::write(install_dir.join("owc.exe"), b"keep-owc").unwrap();
+        fs::write(install_dir.join("owc-desktop.exe"), b"keep-desktop").unwrap();
+        let err =
+            install_windows_desktop_with(&staged, &install_dir, "owc-desktop.exe", |_, _, _, _| {
+                bail!("simulated desktop swap failure")
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("simulated desktop swap failure"));
+        assert_eq!(fs::read(install_dir.join("owc.exe")).unwrap(), b"keep-owc");
+        assert_eq!(
+            fs::read(install_dir.join("owc-desktop.exe")).unwrap(),
+            b"keep-desktop"
+        );
+
+        fs::remove_file(install_dir.join("owc-desktop.exe")).unwrap();
+        fs::create_dir(install_dir.join("owc-desktop.exe")).unwrap();
+        let err = install_staged_desktop(&staged, &target).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot replace directory"),
+            "{err}"
+        );
+        assert_eq!(fs::read(install_dir.join("owc.exe")).unwrap(), b"keep-owc");
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn stage_and_install_desktop_swaps_atomically() {
         let owc_script = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'owc 0.2.0'; exit 0; fi\nexit 0\n";
