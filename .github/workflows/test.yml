@@ -86,7 +86,7 @@ jobs:
             if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
               Remove-LocalUser -Name $user
             }
-            New-LocalUser -Name $user -Password $pw -NoPassword:$false | Out-Null
+            New-LocalUser -Name $user -Password $pw | Out-Null
             & $owc --data $data network create --solo --yes
             if ($LASTEXITCODE -ne 0) {
               Write-Error "Failed to start solo peer for cross-account pipe test"
