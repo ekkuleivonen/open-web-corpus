@@ -36,7 +36,7 @@ impl Drop for PeerGuard {
 }
 
 fn descendant_chrome_pids(root_pid: Pid) -> Vec<Pid> {
-    let mut sys = System::new();
+    let mut sys = System::new().unwrap();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let processes = sys.processes();
     let mut pids = Vec::new();
@@ -63,7 +63,7 @@ fn descendant_chrome_pids(root_pid: Pid) -> Vec<Pid> {
 }
 
 fn surviving_chrome_pids(pids: &[Pid]) -> Vec<Pid> {
-    let mut sys = System::new();
+    let mut sys = System::new().unwrap();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     pids.iter()
         .copied()
