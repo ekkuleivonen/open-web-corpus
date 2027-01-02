@@ -292,6 +292,52 @@ async fn an_unranked_holder_another_version_or_a_different_signer_cannot_confirm
 }
 
 #[tokio::test]
+async fn an_archiver_refuses_a_signed_capture_with_a_binary_body() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let sender = Peer::new(&net, &lookup).await;
+    let holder = Peer::new(&net, &lookup).await;
+    let source = sender.attach()?;
+    let store = holder.attach()?;
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let signed = |at, browser: Option<&str>, document: Option<&[u8]>| {
+        let mut record = owc_store::CaptureRecord::new(TERMS, at, "terms");
+        record.http_status = Some(200);
+        record.media_type = Some("text/html".into());
+        if let Some(browser) = browser {
+            record.fetch_method = "browser".into();
+            record.fetch_browser = Some(browser.into());
+        }
+        source.with_store(|s| s.prepare(record, Some(png), document))
+    };
+    let binaries = [
+        signed(1, None, None)?,
+        signed(2, None, Some(png))?,
+        signed(3, Some("HeadlessChrome/159.0"), Some(png))?,
+    ];
+    let page = prepare_capture(&source, TERMS, 4);
+    let work = async {
+        for archiver in [&holder, &sender] {
+            let board = offers(&[archiver.id()]);
+            sender.service.keep.refresh(board.clone());
+            archiver.service.keep.refresh(board);
+            for binary in &binaries {
+                assert!(sender.service.deliver_capture(binary).await.is_err());
+            }
+        }
+        assert_eq!(store.with_store(|s| s.verify())?, 0);
+        assert_eq!(source.with_store(|s| s.verify())?, 0);
+        let board = offers(&[holder.id()]);
+        sender.service.keep.refresh(board.clone());
+        holder.service.keep.refresh(board);
+        sender.service.deliver_capture(&page).await?;
+        assert_eq!(store.with_store(|s| s.verify())?, 1);
+        Ok(())
+    };
+    tokio::select! {_=holder.service.run()=>unreachable!(),result=timeout(Duration::from_secs(10),work)=>result?}
+}
+
+#[tokio::test]
 async fn a_group_that_seals_during_commit_is_copied_after_saved() -> Result<()> {
     let [a, b, _] = chain().await?;
     let board = offers(&[a.id(), b.id()]);

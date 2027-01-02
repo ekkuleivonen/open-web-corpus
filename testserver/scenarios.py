@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import hashlib
 import os
+import random
 import time
 import zlib
 from collections import defaultdict, deque
@@ -39,6 +40,7 @@ FORMATS = {
     "/data.json": ("data.json", "application/json"),
     "/data.csv": ("data.csv", "text/csv; charset=utf-8"),
     "/data.tsv": ("data.tsv", "text/tab-separated-values; charset=utf-8"),
+    "/drawing.svg": ("drawing.svg", "image/svg+xml"),
     "/notes.txt": ("notes.txt", TEXT),
     "/robots.txt": ("robots.txt", TEXT),
     "/paper.pdf": ("paper.pdf", "application/pdf"),
@@ -307,6 +309,16 @@ document.getElementById("app").innerHTML = "<p>These terms were shown before the
 """
 
 
+RENDERED_CONTROL_BYTE = b"""<!doctype html>
+<title>Terms of use</title>
+<div id="app"></div>
+<script>
+document.title = "Terms \\u0001 of use";
+document.getElementById("app").innerHTML = "<p>These terms were written by a script after the page had loaded.</p>";
+</script>
+"""
+
+
 async def size(request, conn):
     path = request.path
     sample = page("A page", text=" ".join(["This page is here to be compressed."] * 40))
@@ -372,6 +384,23 @@ async def size(request, conn):
         await conn.write_head(200, [("Content-Type", HTML), ("Content-Length", str(stated)), ("Connection", "close")])
         await conn.write(sample)
         return None
+    if path.startswith("/unfinished/"):
+        png = fixture("pixel.png")
+        headers, start = {
+            "image": ([("Content-Type", "image/png")], b""),
+            "mislabelled": ([("Content-Type", HTML)], png),
+            "gzip": ([("Content-Type", HTML), ("Content-Encoding", "gzip")],
+                     gzip.compress(png + random.Random(1).randbytes(3 * 1024), mtime=0)[:-16]),
+        }[path.removeprefix("/unfinished/")]
+        conn.close_after_this_answer()
+        await conn.write_head(200, [*headers, ("Content-Length", str(20 * 1024 * 1024)), ("Connection", "close")])
+        await conn.write(start)
+        await asyncio.sleep(60)
+        return None
+    if path == "/redirect-as-image":
+        return Response(302, [("Location", "/terms")], b"", content_type="image/png")
+    if path == "/rendered-control-byte":
+        return Response(body=RENDERED_CONTROL_BYTE, content_type=HTML)
     if path == "/stray-bytes":
         return Response(body=page("Privacy notice", text="a" * 2_000 + " what you would expect Uber\0\0\u2019s use of your data to be"),
                         content_type=HTML)

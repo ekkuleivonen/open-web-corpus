@@ -1813,6 +1813,7 @@ fn large_capture(store: &CrawlStore, at: i64) -> Result<SignedCapture> {
     record.http_status = Some(200);
     let mut body = vec![0; 700_000];
     blake3::Hasher::new().finalize_xof().fill(&mut body);
+    body.iter_mut().for_each(|byte| *byte |= 0x80);
     Ok(store.with_store(|s| s.prepare(record, Some(&body), Some(&body)))?)
 }
 

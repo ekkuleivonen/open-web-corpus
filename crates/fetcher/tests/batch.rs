@@ -5,8 +5,7 @@ mod saved_responses;
 use owc_fetcher::assess::assess_http;
 use owc_fetcher::capture::Flag;
 use owc_fetcher::html::analyze;
-use owc_fetcher::text::is_text;
-use owc_parse::Format;
+use owc_parse::{Format, is_binary_type, is_text, media_type_essence};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use saved_responses::saved_responses;
 use url::Url;
@@ -29,6 +28,13 @@ fn the_text_check_agrees_with_every_saved_response() {
             response.id
         );
         assert_eq!(is_text(&response.body), !binary, "{}", response.id);
+        let declared = response.content_type.as_deref().unwrap_or_default();
+        assert_eq!(
+            is_binary_type(&media_type_essence(declared)),
+            binary,
+            "{}: {declared}",
+            response.id
+        );
     }
 }
 

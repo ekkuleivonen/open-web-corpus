@@ -9,6 +9,7 @@ pub mod links;
 pub mod normal;
 mod parsed;
 mod script_json;
+mod text;
 mod visible;
 
 pub use characters::{Characters, characters};
@@ -22,4 +23,5 @@ pub use parsed::{
     PageText, ParseError, ParseLimits, Rows, page_text, parse, parse_links, parse_until,
     parse_with_limits,
 };
+pub use text::{SNIFFED_BYTES, is_binary_type, is_text};
 pub use visible::{hides_text, is_hidden_style, title, visible_text};

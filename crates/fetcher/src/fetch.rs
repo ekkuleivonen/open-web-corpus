@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use owc_body::{Gzip, MAX_BODY, is_gzip};
 use owc_browser::{BrowserRunner, RenderedPage};
-use owc_parse::{Format, format, media_type_essence};
+use owc_parse::{Format, SNIFFED_BYTES, format, is_binary_type, is_text, media_type_essence};
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect;
 use tokio::time::{Instant, timeout};
@@ -21,7 +21,6 @@ use crate::html;
 use crate::lookup::{Lookup, SystemLookup};
 use crate::rate::{Outcome, Pace, PeerSites, Sites, retry_after};
 use crate::site::site;
-use crate::text::is_text;
 
 pub const USER_AGENT: &str = concat!(
     "OWCBot/",
@@ -483,6 +482,10 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         if status.is_redirection() {
             capture.redirect_url = redirect_target(&capture.url, &capture.response_headers);
         }
+        if capture.media_type.as_deref().is_some_and(is_binary_type) {
+            capture.took = sent.elapsed();
+            return not_text(capture);
+        }
         if response
             .content_length()
             .is_some_and(|length| length > self.limits.max_document_bytes)
@@ -494,16 +497,11 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         capture.took = sent.elapsed();
         let (body, document) = match document {
             Ok(pair) => pair,
-            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
-                return capture.flagged(Flag::DocumentTooLarge);
-            }
-            Err(_) => return capture.flagged(Flag::NetworkError),
+            Err(Flag::NotText) => return not_text(capture),
+            Err(flag) => return capture.flagged(flag),
         };
         capture.body = Some(body);
         capture.byte_length = Some(document.len() as u64);
-        if !is_text(&document) {
-            return capture.flagged(Flag::NotText);
-        }
         let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
         capture.format = Some(format(&document, content_type.as_deref(), &capture.url));
         capture.document = Some(document);
@@ -538,24 +536,39 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         builder.build()
     }
 
-    async fn read_document(&self, mut response: reqwest::Response) -> io::Result<(Bytes, Bytes)> {
+    async fn read_document(&self, mut response: reqwest::Response) -> Result<(Bytes, Bytes), Flag> {
         let limit = self.limits.max_document_bytes;
+        let unreadable = |error: io::Error| match error.kind() {
+            io::ErrorKind::FileTooLarge => Flag::DocumentTooLarge,
+            _ => Flag::NetworkError,
+        };
         let mut raw = Vec::new();
         let mut gzip = gzip_encoded(response.headers()).then(|| Gzip::new(limit));
-        while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
+        let mut judged = false;
+        while let Some(chunk) = response.chunk().await.map_err(|_| Flag::NetworkError)? {
             if raw.len() as u64 + chunk.len() as u64 > limit {
-                return Err(io::ErrorKind::FileTooLarge.into());
+                return Err(Flag::DocumentTooLarge);
             }
             raw.extend_from_slice(&chunk);
             if let Some(decoder) = &mut gzip {
-                decoder.push(&chunk)?;
+                decoder.push(&chunk).map_err(unreadable)?;
+            }
+            if !judged {
+                let document = gzip.as_ref().map_or(raw.as_slice(), Gzip::document);
+                if !is_text(document) {
+                    return Err(Flag::NotText);
+                }
+                judged = document.len() >= SNIFFED_BYTES;
             }
         }
         let body = Bytes::from(raw);
         let document = match gzip {
-            Some(decoder) if !body.is_empty() => Bytes::from(decoder.finish()?),
+            Some(decoder) if !body.is_empty() => Bytes::from(decoder.finish().map_err(unreadable)?),
             _ => body.clone(),
         };
+        if !is_text(&document) {
+            return Err(Flag::NotText);
+        }
         Ok((body, document))
     }
 }
@@ -738,6 +751,17 @@ fn reconcile_rendered(
 
 fn valid_browser_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+fn not_text(mut capture: Capture) -> Capture {
+    capture.body = None;
+    capture.document = None;
+    capture.byte_length = None;
+    capture.format = None;
+    if capture.redirect_url.is_some() {
+        return capture;
+    }
+    capture.flagged(Flag::NotText)
 }
 
 fn clear_payload(capture: &mut Capture) {

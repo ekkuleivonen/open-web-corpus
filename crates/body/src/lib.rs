@@ -42,7 +42,12 @@ impl Gzip {
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> io::Result<()> {
-        self.0.write_all(chunk)
+        self.0.write_all(chunk)?;
+        self.0.flush()
+    }
+
+    pub fn document(&self) -> &[u8] {
+        &self.0.get_ref().bytes
     }
 
     pub fn finish(self) -> io::Result<Vec<u8>> {

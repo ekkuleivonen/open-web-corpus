@@ -351,6 +351,7 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     let redirect_ts = 1_700_000_000_000_000_000i64;
     let target_ts = 1_700_000_001_000_000_000i64;
     let binary_ts = 1_700_000_002_000_000_000i64;
+    let rendered_ts = 1_700_000_003_000_000_000i64;
     {
         let (_, _, mut store) = Membership::open_store(&solo_peer).unwrap();
         let seg = Segment::of(&url::Url::parse("https://example.com/start").unwrap()).unwrap();
@@ -382,6 +383,17 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
         img.media_type = Some("image/png".into());
         img.response_headers = vec![header(b"content-type", b"image/png")];
         store.record_response(&seg, img, Some(bin), None).unwrap();
+
+        let dom = b"<html><head><title>Terms \x01 of use</title></head><body></body></html>";
+        let mut rendered = CaptureRecord::new("https://example.com/rendered", rendered_ts, "c1");
+        rendered.http_status = Some(200);
+        rendered.media_type = Some("text/html".into());
+        rendered.format = Some("html".into());
+        rendered.fetch_method = "browser".into();
+        rendered.fetch_browser = Some("HeadlessChrome/159.0".into());
+        store
+            .record_response(&seg, rendered, Some(dom), Some(dom))
+            .unwrap();
     }
 
     let review_out = run_cli_stdin(
@@ -419,12 +431,12 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
             "SELECT url, CAST(observed_at AS BIGINT) AS ts, redirect_url, http_status FROM captures ORDER BY observed_at",
         )
         .await;
-        if rows.len() >= 3 {
+        if rows.len() >= 4 {
             break;
         }
         sleep(Duration::from_millis(150)).await;
     }
-    assert_eq!(rows.len(), 3, "expected 3 imported captures: {rows:?}");
+    assert_eq!(rows.len(), 4, "expected 4 imported captures: {rows:?}");
     assert_eq!(
         rows[0][0],
         owc_control::Value::Text("https://example.com/start".into())
@@ -445,9 +457,10 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
         owc_control::Value::Text("https://example.com/logo.png".into())
     );
     assert_eq!(rows[2][1], owc_control::Value::Integer(binary_ts));
+    assert_eq!(rows[3][1], owc_control::Value::Integer(rendered_ts));
 
     let view_rows = query_sql(&solo_peer, "SELECT url, text FROM views.solo_titles").await;
-    assert_eq!(view_rows.len(), 1, "{view_rows:?}");
+    assert_eq!(view_rows.len(), 2, "{view_rows:?}");
     assert!(
         matches!(view_rows[0][1], owc_control::Value::Text(ref t) if t.contains("Hello solo")),
         "{view_rows:?}"
@@ -480,6 +493,8 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     let mut warcs = Vec::new();
     collect_warc_files(&solo_peer.join("archive"), &mut warcs);
     collect_warc_files(&host_peer.join("archive"), &mut warcs);
+    let moved_network = Some(host_membership.network.network_id());
+    let mut moved_image_bodies = Vec::new();
     let mut new_redir_id = None;
     let mut final_follows = None;
     let mut final_body = None;
@@ -493,6 +508,11 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
         for entry in scanned {
             if entry.record.url == "https://example.com/start" {
                 new_redir_id = Some(entry.capture_id);
+            }
+            if entry.record.url == "https://example.com/logo.png"
+                && Some(*entry.record.network_id) == moved_network
+            {
+                moved_image_bodies.push(entry.record.body_sha256.is_some());
             }
             if entry.record.url == "https://example.com/final" {
                 let slice = &bytes[entry.range.start as usize..entry.range.end as usize];
@@ -511,7 +531,9 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     assert_eq!(final_follows, new_redir_id);
     assert_eq!(final_body.as_deref(), Some(expected_gz.as_slice()));
     assert_eq!(final_fleet, Some(*joined_membership.fleet_id.as_bytes()));
-    assert_eq!(final_network, Some(host_membership.network.network_id()));
+    assert_eq!(final_network, moved_network);
+    assert!(!moved_image_bodies.is_empty());
+    assert!(moved_image_bodies.iter().all(|kept| !kept));
 }
 
 #[tokio::test]
