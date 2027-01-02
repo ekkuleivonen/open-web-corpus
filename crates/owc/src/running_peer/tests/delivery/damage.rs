@@ -715,3 +715,144 @@ async fn a_peer_that_answers_questions_all_the_time_still_lets_go() -> Result<()
     }
     Ok(())
 }
+
+fn claim(peer: &Peer, everything: bool) {
+    let claims = &peer.service.claims_everything;
+    claims.store(everything, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tokio::test]
+async fn an_archiver_keeps_its_copy_until_every_claimed_copy_is_proven() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let displaced = &copies.peers[6].service;
+    let store = &copies.stores[6];
+    store.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    let confirm = async || {
+        for peer in &copies.peers[..3] {
+            let confirmed = displaced
+                .keep
+                .confirm(displaced, SITE, peer.id(), files.clone());
+            confirmed.await?;
+        }
+        Ok::<_, anyhow::Error>(store.with_store(|s| s.has_site(SITE)))
+    };
+    claim(&copies.peers[1], true);
+    copies.damage(1)?;
+    assert!(confirm().await?);
+    fs::remove_file(copies.path(1))?;
+    assert!(confirm().await?);
+    fs::write(copies.path(1), &copies.good[0])?;
+    claim(&copies.peers[1], false);
+    assert!(!confirm().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_keeps_its_input_when_a_second_copy_is_only_claimed() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (indexer, store) = (&copies.peers[5].service, &copies.stores[5]);
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    owc_store::build_missing_rows(copies.peers[5].dir.path(), &Default::default())?;
+    for at in 1..3 {
+        claim(&copies.peers[at], true);
+        fs::remove_file(copies.path(at))?;
+    }
+    indexer.keep.cleanup_index(indexer, SITE.into()).await?;
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::write(copies.path(2), &copies.good[0])?;
+    indexer.keep.cleanup_index(indexer, SITE.into()).await?;
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_is_not_deleted_while_its_pages_are_only_claimed_elsewhere() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let copies = Copies::new(1).await?;
+    let good = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let peer = &copies.peers[6].service;
+    copies.stores[6].with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
+    for at in 0..3 {
+        claim(&copies.peers[at], true);
+        copies.damage(at)?;
+    }
+    let mut leaving = peer.leave(peer.endpoint.id()).await.unwrap();
+    let decision = leaving.request(Delete).await;
+    assert!(matches!(decision, Decision::Unconfirmed(h) if h.without_copy == 1));
+    let marker = copies.peers[6].dir.path().join(crate::network::DELETING);
+    assert!(!marker.exists());
+    copies.damage(6)?;
+    fs::write(copies.path(2), &copies.good[0])?;
+    let decision = leaving.request(Delete).await;
+    assert!(matches!(decision, Decision::Deleting(h, _) if h.one_copy == 1));
+    assert!(marker.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let [asking, other] = [0, 6].map(|at| &copies.peers[at]);
+    let chunk = copies.files[0];
+    let fetched = tempfile::NamedTempFile::new()?;
+    let proving = asking.service.in_use.prove(chunk.hash).await;
+    let mut fetch = std::pin::pin!(other.service.fetch_chunk(
+        asking.id(),
+        SITE,
+        chunk,
+        &fetched
+    ));
+    let early = timeout(Duration::from_millis(500), &mut fetch).await;
+    assert!(early.is_err() && fs::read(fetched.path())?.is_empty());
+    let wanted = vec![(SITE.to_owned(), vec![chunk.hash])];
+    let mut relayed = std::pin::pin!(other.service.proven(asking.id(), wanted.clone()));
+    let early = timeout(Duration::from_millis(500), &mut relayed).await;
+    assert!(early.is_err());
+    drop(proving);
+    fetch.await?;
+    assert_eq!(fs::read(fetched.path())?, copies.good[0]);
+    assert_eq!(relayed.await?, wanted);
+
+    let sending = asking.service.in_use.send(chunk.hash).await;
+    let mut proof = std::pin::pin!(asking.service.proven(copies.peers[1].id(), wanted.clone()));
+    let early = timeout(Duration::from_millis(500), &mut proof).await;
+    assert!(early.is_err());
+    drop(sending);
+    assert_eq!(proof.await?, wanted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_checks_more_than_the_last_piece() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let body: String = (0..1 << 20)
+        .map(|_| char::from(rand::random_range(b'a'..=b'z')))
+        .collect();
+    let store = &copies.stores[0];
+    let url = "https://example.com/long";
+    let mut record = CaptureRecord::new(url, 9, "terms");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
+    store.with_store(|s| s.archive_group(&[page]))?;
+    store.with_store(|s| s.seal_site(SITE))?;
+    let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+    let long = files.into_iter().max_by_key(|file| file.end).unwrap();
+    assert!(long.end > 512 << 10);
+    let long = chunk(long);
+    let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
+    let wanted = vec![(SITE.to_owned(), vec![long.hash])];
+    let prove = || asking.service.proven(holder.id(), wanted.clone());
+    assert_eq!(prove().await?, wanted);
+    let path = long.path(holder.dir.path());
+    let mut bytes = fs::read(&path)?;
+    let last = bytes.len() - (32 << 10);
+    bytes[..last].fill(0);
+    fs::write(&path, bytes)?;
+    holder
+        .service
+        .note_read(long, crate::running_peer::disk::Stamp::read(&path)?);
+    assert_eq!(prove().await?, [(SITE.to_owned(), vec![])]);
+    Ok(())
+}

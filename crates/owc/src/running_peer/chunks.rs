@@ -377,7 +377,7 @@ impl RunningPeer {
         .await?
     }
 
-    async fn fetch_chunk(
+    pub(super) async fn fetch_chunk(
         &self,
         id: EndpointId,
         site: &str,

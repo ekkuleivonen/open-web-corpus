@@ -67,6 +67,7 @@ pub(super) enum Session {
     Feed,
     Follow(String, Follower),
     Chunk(String, super::Hash),
+    Prove(super::proofs::SiteHashes),
     Requests,
     Sql(super::sql::Job),
 }
@@ -1053,6 +1054,7 @@ impl RunningPeer {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
             Session::Chunk(site, hash) => self.serve_chunk(conn, tx, site, hash).await,
+            Session::Prove(sites) => self.serve_proofs(conn, sites).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }

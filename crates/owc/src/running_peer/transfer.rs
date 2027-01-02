@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail, ensure};
 use bao_tree::io::BaoContentItem;
 use futures::StreamExt;
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh_blobs::{
     BlobFormat, Hash,
     api::blobs::{AddPathOptions, ImportMode},
@@ -35,12 +35,33 @@ pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
 impl RunningPeer {
     pub(super) async fn provide(&self, connection: &Connection, chunk: SealedChunk) -> Result<()> {
         self.settings.read()?;
-        self.serve(connection, chunk).await?;
+        let streams = connection.accept_bi().await?;
+        let whole = |request: &GetRequest| {
+            ensure!(*request == GetRequest::blob(chunk.hash));
+            Ok(chunk)
+        };
+        let (size, elapsed) = self.send_blob(connection, streams, whole).await?;
+        if elapsed >= Duration::from_secs(1) {
+            let sample = (size as f64 / elapsed.as_secs_f64()) as u64;
+            let previous = self.uploaded.load(super::Ordering::Relaxed);
+            self.uploaded.store(
+                if previous == 0 {
+                    sample
+                } else {
+                    (3 * previous + sample) / 4
+                },
+                super::Ordering::Relaxed,
+            );
+        }
         Ok(())
     }
 
-    async fn serve(&self, connection: &Connection, chunk: SealedChunk) -> Result<Hash> {
-        let (mut writer, reader) = connection.accept_bi().await?;
+    pub(super) async fn send_blob(
+        &self,
+        connection: &Connection,
+        (mut writer, reader): (SendStream, RecvStream),
+        find: impl FnOnce(&GetRequest) -> Result<SealedChunk>,
+    ) -> Result<(u64, Duration)> {
         let mut pair = StreamPair::new(
             connection.stable_id() as u64,
             reader,
@@ -51,7 +72,8 @@ impl RunningPeer {
             bail!("expected a blob request")
         };
         let hash = request.hash;
-        ensure!(request == GetRequest::blob(chunk.hash));
+        let chunk = find(&request)?;
+        let _sending = self.in_use.send(hash).await;
         let (path, size) = self.local(chunk).await?;
         self.settings.read()?;
         let cache = self
@@ -75,20 +97,7 @@ impl RunningPeer {
         writer.finish()?;
         writer.stopped().await?;
         drop(pin);
-        let elapsed = started.elapsed();
-        if elapsed >= Duration::from_secs(1) {
-            let sample = (size as f64 / elapsed.as_secs_f64()) as u64;
-            let previous = self.uploaded.load(super::Ordering::Relaxed);
-            self.uploaded.store(
-                if previous == 0 {
-                    sample
-                } else {
-                    (3 * previous + sample) / 4
-                },
-                super::Ordering::Relaxed,
-            );
-        }
-        Ok(hash)
+        Ok((size, started.elapsed()))
     }
 }
 

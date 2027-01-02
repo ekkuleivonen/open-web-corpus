@@ -10,6 +10,7 @@ pub(crate) mod fleet;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
+mod proofs;
 mod protocol;
 mod recommend;
 pub(crate) mod reports;
@@ -86,6 +87,7 @@ pub(crate) struct RunningPeer {
     policy: crate::release::Settings,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
+    in_use: proofs::InUse,
     helper: OnceLock<Box<dyn crawl::Helper>>,
     #[cfg(test)]
     capacity: OnceLock<Capacity>,
@@ -109,6 +111,8 @@ pub(crate) struct RunningPeer {
     pub open: AtomicU64,
     pub changed: Notify,
     sql: sql::Service,
+    #[cfg(test)]
+    claims_everything: AtomicBool,
     #[cfg(test)]
     lose_acceptance: AtomicBool,
     #[cfg(test)]
@@ -278,6 +282,7 @@ impl RunningPeer {
             policy,
             secret: network.membership_key(),
             cache: OnceCell::new(),
+            in_use: Default::default(),
             helper: OnceLock::new(),
             #[cfg(test)]
             capacity: OnceLock::new(),
@@ -295,6 +300,8 @@ impl RunningPeer {
             open: AtomicU64::default(),
             changed: Notify::new(),
             sql: Default::default(),
+            #[cfg(test)]
+            claims_everything: AtomicBool::default(),
             #[cfg(test)]
             lose_acceptance: AtomicBool::default(),
             #[cfg(test)]

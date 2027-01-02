@@ -568,6 +568,11 @@ impl RunningPeer {
         {
             input = check_prefix(input, file, saved).await?;
         }
+        let sending = if sealed {
+            Some(self.in_use.send(chunk(file).hash).await)
+        } else {
+            None
+        };
         let start = prefix.map_or(0, |f| f.end);
         ensure!(start <= file.end);
         input.seek(io::SeekFrom::Start(start)).await?;
@@ -588,6 +593,7 @@ impl RunningPeer {
                     anyhow::bail!("holder refused file");
                 };
                 ensure!(saved == file);
+                drop(sending);
                 self.delivered(site, id, file, sealed, kept).await?;
                 return Ok(true);
             }

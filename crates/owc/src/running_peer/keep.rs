@@ -2101,6 +2101,7 @@ impl RunningPeer {
             tx.write_all(&header).await?;
             if let (Some(input), Some(open)) = (suffix, resume) {
                 use tokio::io::AsyncReadExt;
+                let _sending = self.in_use.send(chunk(file).hash).await;
                 let length = file.end - open.end;
                 ensure!(
                     timeout(
@@ -2513,13 +2514,26 @@ impl RunningPeer {
     ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
         let addr = self.address(holder).await;
         let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
-        let mut ask = async |batch| {
+        let mut ask = async |batch: Vec<(String, Vec<Hash>)>| {
+            let wanted: BTreeSet<_> = batch
+                .iter()
+                .flat_map(|(_, hashes)| hashes)
+                .copied()
+                .collect();
+            let asked = request(batch);
+            let prove = matches!(asked, Request::Staying(_)) && holder != self.endpoint.id();
             let reply = if holder == self.endpoint.id() {
-                self.reply(holder, request(batch)).await?
+                self.reply(holder, asked).await?
             } else {
-                self.ask(addr.clone(), request(batch)).await?
+                self.ask(addr.clone(), asked).await?
             };
-            if let Reply::Staying(confirmed) = reply {
+            if let Reply::Staying(mut confirmed) = reply {
+                if prove {
+                    for (_, hashes) in &mut confirmed {
+                        hashes.retain(|hash| wanted.contains(hash));
+                    }
+                    confirmed = self.proven(holder, confirmed).await?;
+                }
                 for (site, hashes) in confirmed {
                     held.entry(site).or_default().extend(hashes);
                 }
@@ -2562,6 +2576,10 @@ impl RunningPeer {
     }
 
     pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {
+        #[cfg(test)]
+        if self.claims_everything.load(super::Ordering::Relaxed) {
+            return Ok(Reply::Staying(sites));
+        }
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
