@@ -804,7 +804,7 @@ async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Resul
     let file = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
     let chunk = chunk(file);
     let fetched = tempfile::NamedTempFile::new()?;
-    let proving = asking.service.in_use.prove(file.id).await;
+    let proving = asking.service.pauses.pause(file.id);
     let mut fetch = std::pin::pin!(
         other
             .service
@@ -820,33 +820,19 @@ async fn nobody_gets_a_chunk_from_a_peer_that_is_asking_for_its_proof() -> Resul
     fetch.await?;
     assert_eq!(fs::read(fetched.path())?, copies.good[0]);
     assert_eq!(relayed.await?, wanted);
-
-    let sending = asking.service.in_use.send(file.id).await;
-    let mut proof = std::pin::pin!(asking.service.proven(copies.peers[1].id(), wanted.clone()));
-    let early = timeout(Duration::from_millis(500), &mut proof).await;
-    assert!(early.is_err());
-    drop(sending);
-    assert_eq!(proof.await?, wanted);
     Ok(())
 }
 
 #[tokio::test]
 async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
-    for (size, end) in [(8 << 10, 1 << 10), (1 << 20, 32 << 10)] {
+    for (size, end) in [
+        (8 << 10, 1 << 10),
+        (100 << 10, 1 << 10),
+        (1 << 20, 32 << 10),
+    ] {
         let copies = Copies::new(1).await?;
-        let body: String = (0..size)
-            .map(|_| char::from(rand::random_range(b'a'..=b'z')))
-            .collect();
-        let store = &copies.stores[0];
-        let mut record = CaptureRecord::new("https://example.com/long", 9, "terms");
-        record.http_status = Some(200);
-        record.format = Some("html".into());
-        let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
-        store.with_store(|s| s.archive_group(&[page]))?;
-        store.with_store(|s| s.seal_site(SITE))?;
-        let files = store.with_store(|s| s.sealed_chunks(SITE))?;
-        let file = files.into_iter().max_by_key(|file| file.end).unwrap();
-        assert!(file.end > size / 2 && (size > 16 << 10 || file.end <= 16 << 10));
+        let file = long_chunk(&copies.stores[0], size)?;
+        assert!(file.end > size as u64 / 2 && (size > 100 << 10 || file.end <= 80 << 10));
         let long = chunk(file);
         let [holder, asking] = [0, 6].map(|at| &copies.peers[at]);
         let wanted = vec![(SITE.to_owned(), vec![long.hash])];
@@ -857,7 +843,7 @@ async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
         let (conn, _rx) = asking.service.begin(address, &session).await?;
         let checked = check_pieces(&conn, long.hash).await?;
         assert!(
-            checked >= file.end.min(16 << 10),
+            checked > 64 << 10 || checked == file.end,
             "{checked} of {}",
             file.end
         );
@@ -872,4 +858,53 @@ async fn a_proof_checks_more_than_the_end_of_a_chunk() -> Result<()> {
         assert_eq!(prove().await?, [(SITE.to_owned(), vec![])]);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_pauses_a_transfer_and_does_not_wait_for_it() -> Result<()> {
+    use futures::StreamExt;
+    use iroh_blobs::get::request::{GetBlobItem, get_blob};
+    let copies = Copies::new(1).await?;
+    let file = long_chunk(&copies.stores[0], 8 << 20)?;
+    assert!(file.end > 4 << 20);
+    let [asking, holder, slow] = [0, 1, 6].map(|at| &copies.peers[at]);
+    holder.service.follow(SITE, asking.id(), false).await?;
+    let hash = chunk(file).hash;
+    let session = Session::Chunk(SITE.to_owned(), hash);
+    let address = slow.service.address(asking.id()).await;
+    let (conn, _rx) = slow.service.begin(address, &session).await?;
+    let mut transfer = get_blob(conn, hash);
+    transfer.next().await;
+    let wanted = vec![(SITE.to_owned(), vec![hash])];
+    let proof = asking.service.proven(holder.id(), wanted.clone());
+    assert_eq!(timeout(Duration::from_secs(5), proof).await??, wanted);
+    let pause = asking.service.pauses.pause(file.id);
+    let mut rest = std::pin::pin!(async {
+        loop {
+            match transfer.next().await {
+                Some(GetBlobItem::Item(_)) => (),
+                Some(GetBlobItem::Done(stats)) => break Some(stats.payload_bytes_read),
+                _ => break None,
+            }
+        }
+    });
+    let early = timeout(Duration::from_secs(1), &mut rest).await;
+    assert!(early.is_err());
+    drop(pause);
+    assert_eq!(rest.await, Some(file.end));
+    Ok(())
+}
+
+fn long_chunk(store: &CrawlStore, size: usize) -> Result<owc_store::ArchiveChunk> {
+    let body: String = (0..size)
+        .map(|_| char::from(rand::random_range(b'a'..=b'z')))
+        .collect();
+    let mut record = CaptureRecord::new("https://example.com/long", 9, "terms");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let page = store.with_store(|s| s.prepare(record, Some(body.as_bytes()), None))?;
+    store.with_store(|s| s.archive_group(&[page]))?;
+    store.with_store(|s| s.seal_site(SITE))?;
+    let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+    Ok(files.into_iter().max_by_key(|file| file.end).unwrap())
 }

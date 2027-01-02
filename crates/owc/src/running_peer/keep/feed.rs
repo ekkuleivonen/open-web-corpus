@@ -568,7 +568,6 @@ impl RunningPeer {
         {
             input = check_prefix(input, file, saved).await?;
         }
-        let sending = self.in_use.send(file.id).await;
         let start = prefix.map_or(0, |f| f.end);
         ensure!(start <= file.end);
         input.seek(io::SeekFrom::Start(start)).await?;
@@ -579,9 +578,9 @@ impl RunningPeer {
             input.read_exact(&mut bytes).await?;
             let frame = Frame::Data(site.into(), file, offset, sealed);
             offset += bytes.len() as u64;
+            self.pauses.wait(file.id).await;
             let reply = exchange(turns, frame, bytes).await?;
             if matches!(reply, Reply::Seal) && !sealed {
-                drop(sending);
                 self.seal_for_holder(site, id, Some(file.id)).await?;
                 return Ok(false);
             }
@@ -590,7 +589,6 @@ impl RunningPeer {
                     anyhow::bail!("holder refused file");
                 };
                 ensure!(saved == file);
-                drop(sending);
                 self.delivered(site, id, file, sealed, kept).await?;
                 return Ok(true);
             }

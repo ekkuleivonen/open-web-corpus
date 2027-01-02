@@ -87,7 +87,7 @@ pub(crate) struct RunningPeer {
     policy: crate::release::Settings,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
-    in_use: proofs::InUse,
+    pauses: proofs::Pauses,
     helper: OnceLock<Box<dyn crawl::Helper>>,
     #[cfg(test)]
     capacity: OnceLock<Capacity>,
@@ -282,7 +282,7 @@ impl RunningPeer {
             policy,
             secret: network.membership_key(),
             cache: OnceCell::new(),
-            in_use: Default::default(),
+            pauses: Default::default(),
             helper: OnceLock::new(),
             #[cfg(test)]
             capacity: OnceLock::new(),

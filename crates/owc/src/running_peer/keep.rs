@@ -2101,19 +2101,21 @@ impl RunningPeer {
             tx.write_all(&header).await?;
             if let (Some(input), Some(open)) = (suffix, resume) {
                 use tokio::io::AsyncReadExt;
-                let _sending = self.in_use.send(file.id).await;
-                let length = file.end - open.end;
-                ensure!(
-                    timeout(
-                        TRANSFER,
-                        tokio::io::copy_buf(
-                            &mut tokio::io::BufReader::with_capacity(256 << 10, input.take(length)),
-                            &mut tx
-                        )
-                    )
-                    .await??
-                        == length
-                );
+                let mut input = input.take(file.end - open.end);
+                let send = async {
+                    let mut bytes = Vec::with_capacity(256 << 10);
+                    while input.limit() > 0 {
+                        bytes.clear();
+                        ensure!(
+                            input.read_buf(&mut bytes).await? > 0,
+                            "the chunk ended early"
+                        );
+                        self.pauses.wait(file.id).await;
+                        tx.write_all(&bytes).await?;
+                    }
+                    Ok(())
+                };
+                timeout(TRANSFER, send).await??;
             } else if !ahead {
                 timeout(TRANSFER, self.provide(&conn, file)).await??;
             }

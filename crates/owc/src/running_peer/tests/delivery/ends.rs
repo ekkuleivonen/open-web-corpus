@@ -1148,7 +1148,7 @@ async fn the_end_of_a_chunk_is_not_sent_while_its_proof_is_asked_for() -> Result
             if seals {
                 source.with_store(|s| s.seal())?;
             }
-            let proving = a.service.in_use.prove(first.id).await;
+            let proving = a.service.pauses.pause(first.id);
             let copy = async {
                 if live {
                     offer_open(&a, &b).await?;

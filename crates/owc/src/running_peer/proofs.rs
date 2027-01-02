@@ -13,7 +13,7 @@ use iroh_blobs::{
 };
 use owc_crawl::CrawlStore;
 use owc_store::ArchiveChunk;
-use rand::RngExt;
+use rand::seq::index::sample;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
@@ -28,57 +28,43 @@ const PROOF: Duration = Duration::from_secs(30);
 pub(super) type SiteHashes = Vec<(String, Vec<Hash>)>;
 type Files = BTreeMap<Hash, ArchiveChunk>;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Use {
-    Sending,
-    Proving,
-}
-
 #[derive(Default)]
-pub(super) struct InUse {
-    chunks: Mutex<BTreeMap<u64, (Use, usize)>>,
-    freed: Notify,
+pub(super) struct Pauses {
+    chunks: Mutex<BTreeMap<u64, usize>>,
+    ended: Notify,
 }
 
-pub(super) struct Held<'a> {
-    uses: &'a InUse,
+pub(super) struct Pause<'a> {
+    pauses: &'a Pauses,
     id: u64,
 }
 
-impl InUse {
-    async fn hold(&self, id: u64, wanted: Use) -> Held<'_> {
+impl Pauses {
+    pub(super) fn pause(&self, id: u64) -> Pause<'_> {
+        *self.chunks.lock().unwrap().entry(id).or_default() += 1;
+        Pause { pauses: self, id }
+    }
+
+    pub(super) async fn wait(&self, id: u64) {
         loop {
-            let mut freed = std::pin::pin!(self.freed.notified());
-            freed.as_mut().enable();
-            {
-                let mut chunks = self.chunks.lock().unwrap();
-                let (now, count) = chunks.entry(id).or_insert((wanted, 0));
-                if *now == wanted {
-                    *count += 1;
-                    return Held { uses: self, id };
-                }
+            let mut ended = std::pin::pin!(self.ended.notified());
+            ended.as_mut().enable();
+            if !self.chunks.lock().unwrap().contains_key(&id) {
+                return;
             }
-            freed.await;
+            ended.await;
         }
-    }
-
-    pub(super) async fn send(&self, id: u64) -> Held<'_> {
-        self.hold(id, Use::Sending).await
-    }
-
-    pub(super) async fn prove(&self, id: u64) -> Held<'_> {
-        self.hold(id, Use::Proving).await
     }
 }
 
-impl Drop for Held<'_> {
+impl Drop for Pause<'_> {
     fn drop(&mut self) {
-        let mut chunks = self.uses.chunks.lock().unwrap();
-        let (_, count) = chunks.get_mut(&self.id).unwrap();
+        let mut chunks = self.pauses.chunks.lock().unwrap();
+        let count = chunks.get_mut(&self.id).unwrap();
         *count -= 1;
         if *count == 0 {
             chunks.remove(&self.id);
-            self.uses.freed.notify_waiters();
+            self.pauses.ended.notify_waiters();
         }
     }
 }
@@ -100,9 +86,12 @@ pub(super) async fn check_pieces(conn: &Connection, hash: Hash) -> Result<u64> {
     let piece = IROH_BLOCK_SIZE.bytes() as u64;
     let pieces = size.div_ceil(piece);
     ensure!(pieces > 0, "an empty chunk");
-    let chosen = (0..PIECES).map(|_| rand::rng().random_range(0..pieces));
-    let ranges = chosen
-        .chain([pieces - 1])
+    let last = pieces - 1;
+    let others = sample(&mut rand::rng(), last as usize, PIECES.min(last as usize));
+    let ranges = others
+        .into_iter()
+        .map(|at| at as u64)
+        .chain([last])
         .map(|at| ChunkRanges::bytes(at * piece..(at + 1) * piece))
         .fold(ChunkRanges::empty(), |all, one| all | one);
     let request = GetRequest::new(hash, ChunkRangesSeq::from_ranges([ranges]));
@@ -154,26 +143,17 @@ impl RunningPeer {
         let (conn, ids) = (&conn, &ids);
         let mut answers = stream::iter(hashes)
             .map(|hash| async move {
-                let _held = match ids.get(&hash) {
-                    Some(id) => match timeout(PROOF, self.in_use.prove(*id)).await {
-                        Ok(held) => Some(held),
-                        Err(_) => return Some((hash, false)),
-                    },
-                    None => None,
-                };
-                let proof = timeout(PROOF, check_pieces(conn, hash)).await.ok()?;
+                let _pause = ids.get(&hash).map(|id| self.pauses.pause(*id));
+                let proof = timeout(PROOF, check_pieces(conn, hash)).await;
+                let proof = proof.unwrap_or_else(|late| Err(late.into()));
                 if let Err(error) = &proof {
                     tracing::warn!(peer = %holder, chunk = %hash, error = format!("{error:#}"), "an archiver did not prove that it holds a sealed chunk");
                 }
-                Some((hash, proof.is_ok()))
+                (hash, proof.is_ok())
             })
             .buffer_unordered(AT_ONCE);
         let mut proven = BTreeSet::new();
-        while let Some(answer) = answers.next().await {
-            let Some((hash, held)) = answer else {
-                tracing::warn!(peer = %holder, "an archiver took too long to prove that it holds a sealed chunk");
-                break;
-            };
+        while let Some((hash, held)) = answers.next().await {
             if held {
                 proven.insert(hash);
             } else if conn.close_reason().is_some() {
